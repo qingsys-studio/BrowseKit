@@ -7,7 +7,8 @@
     - 严格 Windows PowerShell 5.1 语法，不使用 PS7 专有特性（?? / ?. / 三元 / -Parallel）。
     - 端口存活一律使用 System.Net.Sockets.TcpClient 探测，不依赖 netstat。
     - 只认同时带有 --user-data-dir 与 --remote-debugging-port 的专用进程。
-    - 调试端口已在监听时直接返回，不重复启动，也不把窗口拉到前台。
+    - 调试端口已由本套专用 Chrome 监听且 /json/version 可读时直接返回，不重复启动，也不把窗口拉到前台。
+    - 端口被其他进程占用、探活失败，或配置目录被未开调试端口的 Chrome 占用时，exit 1。不结束任何进程。
     - 绝不按进程名结束 chrome.exe；本脚本不会 kill 任何进程。
 
 .PARAMETER DebugPort
@@ -31,7 +32,6 @@ $ErrorActionPreference = 'Stop'
 
 # ---------------------------------------------------------------- 路径常量
 $Root       = Split-Path -Parent $PSScriptRoot
-$ChromeExe  = 'C:\Program Files\Google\Chrome\Application\chrome.exe'
 if (-not $ProfileDir) { $ProfileDir = Join-Path $Root 'chrome-profile' }
 if (-not $InboxDir) { $InboxDir = Join-Path $Root 'workspace\inbox' }
 $DefaultDir = Join-Path $ProfileDir 'Default'
@@ -39,6 +39,23 @@ $PrefsPath  = Join-Path $DefaultDir 'Preferences'
 $VersionUrl = 'http://127.0.0.1:' + $DebugPort + '/json/version'
 
 # ---------------------------------------------------------------- 工具函数
+function Resolve-BrowseKitChromeExe {
+    $candidates = New-Object System.Collections.Generic.List[string]
+    if (-not [string]::IsNullOrWhiteSpace($env:BROWSEKIT_CHROME_EXE)) {
+        $candidates.Add($env:BROWSEKIT_CHROME_EXE)
+    }
+    $candidates.Add('C:\Program Files\Google\Chrome\Application\chrome.exe')
+    foreach ($root in @($env:ProgramFiles, ${env:ProgramFiles(x86)}, $env:LOCALAPPDATA)) {
+        if ([string]::IsNullOrWhiteSpace($root)) { continue }
+        $candidates.Add((Join-Path $root 'Google\Chrome\Application\chrome.exe'))
+    }
+    foreach ($path in $candidates) {
+        if ([string]::IsNullOrWhiteSpace($path)) { continue }
+        if (Test-Path -LiteralPath $path) { return $path }
+    }
+    return $null
+}
+
 function Test-TcpPort {
     param(
         [string]$TargetHost = '127.0.0.1',
@@ -89,8 +106,9 @@ function Ensure-ObjectProperty {
 # ---------------------------------------------------------------- 前置检查
 Write-Host '=== BrowseKit / Start-AIChrome ===' -ForegroundColor Green
 
-if (-not (Test-Path -LiteralPath $ChromeExe)) {
-    throw ('未找到 Chrome：' + $ChromeExe)
+$ChromeExe = Resolve-BrowseKitChromeExe
+if (-not $ChromeExe -or -not (Test-Path -LiteralPath $ChromeExe)) {
+    throw '未找到 Chrome：已检查 BROWSEKIT_CHROME_EXE、默认安装路径，以及 ProgramFiles、ProgramFiles(x86)、LOCALAPPDATA 下的 Google\Chrome\Application\chrome.exe。'
 }
 Write-Host ('Chrome 可执行文件 : ' + $ChromeExe)
 Write-Host ('专用配置目录      : ' + $ProfileDir)
@@ -98,21 +116,22 @@ Write-Host ('调试端口          : ' + $DebugPort)
 
 . (Join-Path $PSScriptRoot 'BrowseKit.Common.ps1')
 
-# 已在监听则只做健康回报。不启动新进程，不激活窗口，不结束任何 Chrome。
+# 已在监听则核验归属与探活。不启动新进程，不激活窗口，不结束任何 Chrome。
 if (Test-TcpPort -Port $DebugPort) {
     $ready = @(Get-BrowseKitDedicatedChromePids -ProfileDir $ProfileDir -DebugPort $DebugPort)
     Write-Host ''
-    if ($ready.Count -gt 0) {
-        Write-Host ('端口 ' + $DebugPort + ' 已由专用 Chrome 监听，跳过启动，不抢焦点。') -ForegroundColor Yellow
-    } else {
-        Write-Warning ('端口 ' + $DebugPort + ' 已开放，但不是带有该配置目录和调试端口的专用 Chrome。为避免误伤日常浏览器，本次不启动、不结束进程。')
+    if ($ready.Count -eq 0) {
+        Write-Error ('端口 ' + $DebugPort + ' 已开放，但不是带有该配置目录和调试端口的专用 Chrome。为避免误伤日常浏览器，本次不启动、不结束进程。') -ErrorAction Continue
+        exit 1
     }
     try {
         $info = Get-DebugVersion -Url $VersionUrl
         Show-DebugSummary -Info $info
     } catch {
-        Write-Warning ('端口已开放但 /json/version 读取失败：' + $_.Exception.Message)
+        Write-Error ('端口 ' + $DebugPort + ' 已由专用 Chrome 监听，但 /json/version 读取失败：' + $_.Exception.Message) -ErrorAction Continue
+        exit 1
     }
+    Write-Host ('端口 ' + $DebugPort + ' 已由专用 Chrome 监听，跳过启动，不抢焦点。') -ForegroundColor Yellow
     return
 }
 
@@ -127,9 +146,8 @@ try {
         })
 } catch { }
 if ($profileBusy.Count -gt 0) {
-    Write-Warning ('专用配置目录已被没有调试端口的 Chrome 占用（PID: ' + (($profileBusy | ForEach-Object { $_.ProcessId }) -join ', ') + '）。')
-    Write-Warning '本次不启动、不结束进程。请只手动关闭该专用窗口，日常 Chrome 不会被操作。'
-    return
+    Write-Error ('专用配置目录已被没有调试端口的 Chrome 占用（PID: ' + (($profileBusy | ForEach-Object { $_.ProcessId }) -join ', ') + '）。本次不启动、不结束进程。请只手动关闭该专用窗口，日常 Chrome 不会被操作。') -ErrorAction Continue
+    exit 1
 }
 
 # ---------------------------------------------------------------- 下载目录偏好

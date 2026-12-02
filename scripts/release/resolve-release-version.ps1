@@ -34,13 +34,27 @@ function Format-ReleaseVersion([version]$Version) {
     return 'v' + $Version.ToString()
 }
 
+function Resolve-BrowseKitConfiguredRoot {
+    param(
+        [string]$Value,
+        [string]$EnvName,
+        [string]$Fallback
+    )
+    if (-not [string]::IsNullOrWhiteSpace($Value)) { return $Value }
+    $fromEnv = [Environment]::GetEnvironmentVariable($EnvName)
+    if (-not [string]::IsNullOrWhiteSpace($fromEnv)) { return $fromEnv }
+    return $Fallback
+}
+
 function Resolve-NextReleaseVersion {
     param(
         [Parameter(Mandatory = $true)]
         [string]$RepoRoot,
-        [string]$ReleaseRoot = 'E:\01_Work\03_Release\01_Personal\018-BrowseKit',
-        [string]$ProdRoot = 'E:\01_Work\04_Prod\01_Personal\018-BrowseKit'
+        [string]$ReleaseRoot = '',
+        [string]$ProdRoot = ''
     )
+    $ReleaseRoot = Resolve-BrowseKitConfiguredRoot -Value $ReleaseRoot -EnvName 'BROWSEKIT_RELEASE_ROOT' -Fallback 'E:\01_Work\03_Release\01_Personal\018-BrowseKit'
+    $ProdRoot = Resolve-BrowseKitConfiguredRoot -Value $ProdRoot -EnvName 'BROWSEKIT_PROD_ROOT' -Fallback 'E:\01_Work\04_Prod\01_Personal\018-BrowseKit'
 
     $groups = @(
         @{ Name = '本地 Release 目录'; Items = @(Write-DirectoryVersions $ReleaseRoot) },
@@ -78,9 +92,11 @@ function Test-ReleaseVersionAvailable {
     param(
         [Parameter(Mandatory = $true)]
         [string]$Version,
-        [string]$ReleaseRoot = 'E:\01_Work\03_Release\01_Personal\018-BrowseKit',
-        [string]$ProdRoot = 'E:\01_Work\04_Prod\01_Personal\018-BrowseKit'
+        [string]$ReleaseRoot = '',
+        [string]$ProdRoot = ''
     )
+    $ReleaseRoot = Resolve-BrowseKitConfiguredRoot -Value $ReleaseRoot -EnvName 'BROWSEKIT_RELEASE_ROOT' -Fallback 'E:\01_Work\03_Release\01_Personal\018-BrowseKit'
+    $ProdRoot = Resolve-BrowseKitConfiguredRoot -Value $ProdRoot -EnvName 'BROWSEKIT_PROD_ROOT' -Fallback 'E:\01_Work\04_Prod\01_Personal\018-BrowseKit'
 
     $normalized = Normalize-SemVer $Version
     if ($null -eq $normalized) { throw "版本号无效：$Version" }

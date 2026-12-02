@@ -4,12 +4,27 @@
 
 param(
     [Parameter(Mandatory = $true)]
-    [string]$Version
+    [string]$Version,
+    [string]$OutputRoot = '',
+    [string]$ProdRoot = ''
 )
 
 $ErrorActionPreference = 'Stop'
+if ([string]::IsNullOrWhiteSpace($OutputRoot)) {
+    if (-not [string]::IsNullOrWhiteSpace($env:BROWSEKIT_RELEASE_ROOT)) {
+        $OutputRoot = $env:BROWSEKIT_RELEASE_ROOT
+    } else {
+        $OutputRoot = 'E:\01_Work\03_Release\01_Personal\018-BrowseKit'
+    }
+}
+if ([string]::IsNullOrWhiteSpace($ProdRoot)) {
+    if (-not [string]::IsNullOrWhiteSpace($env:BROWSEKIT_PROD_ROOT)) {
+        $ProdRoot = $env:BROWSEKIT_PROD_ROOT
+    } else {
+        $ProdRoot = 'E:\01_Work\04_Prod\01_Personal\018-BrowseKit'
+    }
+}
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
-$OutputRoot = 'E:\01_Work\03_Release\01_Personal\018-BrowseKit'
 
 function Fail([string]$Message) {
     Write-Host "[package-release] FAIL: $Message"
@@ -114,7 +129,7 @@ try {
         gitRevision = $gitRevision
         releaseStatus = 'official'
         builtAt = $builtAt
-        prodData = 'E:\01_Work\04_Prod\01_Personal\018-BrowseKit\data'
+        prodData = (Join-Path $ProdRoot 'data')
         excludes = @('chrome-profile', 'workspace', '.run', '.env')
     }
     [IO.File]::WriteAllText(

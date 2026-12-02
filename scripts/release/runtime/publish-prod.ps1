@@ -34,7 +34,13 @@ if ([string]::IsNullOrWhiteSpace($ReleaseRoot)) {
     $ReleaseRoot = Split-Path -Parent $PSScriptRoot
 }
 $ReleaseRoot = (Resolve-Path -LiteralPath $ReleaseRoot).Path
-if ([string]::IsNullOrWhiteSpace($ProdRoot)) { $ProdRoot = $RealProd }
+if ([string]::IsNullOrWhiteSpace($ProdRoot)) {
+    if (-not [string]::IsNullOrWhiteSpace($env:BROWSEKIT_PROD_ROOT)) {
+        $ProdRoot = $env:BROWSEKIT_PROD_ROOT
+    } else {
+        $ProdRoot = $RealProd
+    }
+}
 
 Say '从当前 Release 目录发布到正式 Prod。'
 Say '不会删除 data\chrome-profile、data\workspace、data\.env，也不会执行 docker compose down -v。'

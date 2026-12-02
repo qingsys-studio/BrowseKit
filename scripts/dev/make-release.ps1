@@ -7,7 +7,8 @@ param(
     [switch]$NonInteractive,
     [switch]$PreconditionsOnly,
     [string]$RepoRoot = '',
-    [string]$ReleaseRoot = ''
+    [string]$ReleaseRoot = '',
+    [string]$ProdRoot = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -16,7 +17,18 @@ if ([string]::IsNullOrWhiteSpace($RepoRoot)) {
 }
 $RepoRoot = (Resolve-Path -LiteralPath $RepoRoot).Path
 if ([string]::IsNullOrWhiteSpace($ReleaseRoot)) {
-    $ReleaseRoot = 'E:\01_Work\03_Release\01_Personal\018-BrowseKit'
+    if (-not [string]::IsNullOrWhiteSpace($env:BROWSEKIT_RELEASE_ROOT)) {
+        $ReleaseRoot = $env:BROWSEKIT_RELEASE_ROOT
+    } else {
+        $ReleaseRoot = 'E:\01_Work\03_Release\01_Personal\018-BrowseKit'
+    }
+}
+if ([string]::IsNullOrWhiteSpace($ProdRoot)) {
+    if (-not [string]::IsNullOrWhiteSpace($env:BROWSEKIT_PROD_ROOT)) {
+        $ProdRoot = $env:BROWSEKIT_PROD_ROOT
+    } else {
+        $ProdRoot = 'E:\01_Work\04_Prod\01_Personal\018-BrowseKit'
+    }
 }
 
 function Fail([string]$Message) {
@@ -69,7 +81,6 @@ if ($remoteSha -ne $head) {
     Fail "本地修订 $head 与 GitHub 分支 $branch 的修订不一致。没有创建版本目录。"
 }
 
-$ProdRoot = 'E:\01_Work\04_Prod\01_Personal\018-BrowseKit'
 $versionInfo = $null
 if ([string]::IsNullOrWhiteSpace($Version)) {
     try {
@@ -158,7 +169,7 @@ foreach ($file in @(Get-ChildItem -LiteralPath (Join-Path $RepoRoot 'scripts') -
 if ($bad -gt 0) { Fail '脚本语法检查失败。没有创建版本目录。' }
 
 Say '正在打包正式 Release。'
-& powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $RepoRoot 'scripts\release\package-release.ps1') -Version $Version
+& powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $RepoRoot 'scripts\release\package-release.ps1') -Version $Version -OutputRoot $ReleaseRoot -ProdRoot $ProdRoot
 if ($LASTEXITCODE -ne 0) {
     Fail '打包失败。失败目录不会被记成成功发布。没有发布 Prod。'
 }

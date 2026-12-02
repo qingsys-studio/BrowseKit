@@ -31,7 +31,6 @@ $DataDir     = Join-Path $ProdRoot 'data'
 $RunDir      = Join-Path $DataDir '.run'
 $ComposeFile = Join-Path $VersionDir 'docker\docker-compose.yml'
 $EnvFile     = Join-Path $DataDir '.env'
-$ChromeExe   = 'C:\Program Files\Google\Chrome\Application\chrome.exe'
 $ProfileDir  = Join-Path $DataDir 'chrome-profile'
 $PrefsPath   = Join-Path (Join-Path $ProfileDir 'Default') 'Preferences'
 $InboxDir    = Join-Path $DataDir 'workspace\inbox'
@@ -41,6 +40,33 @@ $ErrFile     = Join-Path $RunDir 'playwright-mcp.err.log'
 $CdpPort     = 8933
 $McpPort     = 8931
 $WebUiPort   = 3000
+
+function Get-BrowseKitMcpOutputMaxSize {
+    $raw = $env:BROWSEKIT_MCP_OUTPUT_MAX_SIZE
+    if ([string]::IsNullOrWhiteSpace($raw)) { $raw = $env:PLAYWRIGHT_MCP_OUTPUT_MAX_SIZE }
+    $parsed = [int64]0
+    if (-not [string]::IsNullOrWhiteSpace($raw) -and [int64]::TryParse($raw, [ref]$parsed) -and $parsed -gt 0) {
+        return [string]$parsed
+    }
+    return '52428800'
+}
+
+function Resolve-BrowseKitChromeExe {
+    $candidates = New-Object System.Collections.Generic.List[string]
+    if (-not [string]::IsNullOrWhiteSpace($env:BROWSEKIT_CHROME_EXE)) {
+        $candidates.Add($env:BROWSEKIT_CHROME_EXE)
+    }
+    $candidates.Add('C:\Program Files\Google\Chrome\Application\chrome.exe')
+    foreach ($root in @($env:ProgramFiles, ${env:ProgramFiles(x86)}, $env:LOCALAPPDATA)) {
+        if ([string]::IsNullOrWhiteSpace($root)) { continue }
+        $candidates.Add((Join-Path $root 'Google\Chrome\Application\chrome.exe'))
+    }
+    foreach ($path in $candidates) {
+        if ([string]::IsNullOrWhiteSpace($path)) { continue }
+        if (Test-Path -LiteralPath $path) { return $path }
+    }
+    return $null
+}
 
 function Test-TcpPort {
     param([string]$TargetHost = '127.0.0.1', [int]$Port, [int]$TimeoutMs = 800)
@@ -71,12 +97,17 @@ foreach ($p in @($ComposeFile, $EnvFile)) {
 if (-not (Test-Path -LiteralPath $RunDir)) { New-Item -ItemType Directory -Path $RunDir -Force | Out-Null }
 
 # ---------------------------------------------------------------- 1) Chrome
+$ChromeExe = Resolve-BrowseKitChromeExe
 $chromeFreshStart = $false
 if (-not $SkipChrome) {
     if (Test-TcpPort -Port $CdpPort) {
         Write-Host ('[1/3] Chrome 调试端口 ' + $CdpPort + ' 已开放，跳过启动和窗口前置') -ForegroundColor Yellow
     } else {
         $chromeFreshStart = $true
+        if (-not $ChromeExe) {
+            Write-Error '未找到 Chrome：已检查 BROWSEKIT_CHROME_EXE、默认安装路径，以及 ProgramFiles、ProgramFiles(x86)、LOCALAPPDATA 下的 Google\Chrome\Application\chrome.exe。' -ErrorAction Continue
+            exit 1
+        }
         Write-Host '[1/3] 启动专用 Chrome ...' -ForegroundColor Cyan
         $defaultDir = Join-Path $ProfileDir 'Default'
         if (-not (Test-Path -LiteralPath $defaultDir)) { New-Item -ItemType Directory -Path $defaultDir -Force | Out-Null }
@@ -147,9 +178,10 @@ if (Test-TcpPort -Port $McpPort) {
     }
     $nodeExe = (Get-Command node.exe -ErrorAction Stop).Source
     $hosts = 'host.docker.internal,host.docker.internal:' + $McpPort + ',127.0.0.1,127.0.0.1:' + $McpPort + ',localhost,localhost:' + $McpPort
+    $McpOutputMaxSize = Get-BrowseKitMcpOutputMaxSize
     foreach ($f in @($LogFile, $ErrFile)) { if (Test-Path -LiteralPath $f) { Remove-Item -LiteralPath $f -Force } }
     $proc = Start-Process -FilePath $nodeExe `
-        -ArgumentList @(('"' + $cli + '"'), '--cdp-endpoint', ('http://127.0.0.1:' + $CdpPort), '--port', [string]$McpPort, '--host', '127.0.0.1', '--allowed-hosts', $hosts) `
+        -ArgumentList @(('"' + $cli + '"'), '--cdp-endpoint', ('http://127.0.0.1:' + $CdpPort), '--port', [string]$McpPort, '--host', '127.0.0.1', '--allowed-hosts', $hosts, '--output-max-size', $McpOutputMaxSize) `
         -WorkingDirectory (Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $cli))) `
         -WindowStyle Hidden -RedirectStandardOutput $LogFile -RedirectStandardError $ErrFile -PassThru
     [System.IO.File]::WriteAllText($PidFile, [string]$proc.Id, (New-Object System.Text.UTF8Encoding($false)))

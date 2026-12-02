@@ -115,6 +115,16 @@ function Get-HttpProbe {
     }
 }
 
+function Get-BrowseKitMcpOutputMaxSize {
+    $raw = $env:BROWSEKIT_MCP_OUTPUT_MAX_SIZE
+    if ([string]::IsNullOrWhiteSpace($raw)) { $raw = $env:PLAYWRIGHT_MCP_OUTPUT_MAX_SIZE }
+    $parsed = [int64]0
+    if (-not [string]::IsNullOrWhiteSpace($raw) -and [int64]::TryParse($raw, [ref]$parsed) -and $parsed -gt 0) {
+        return [string]$parsed
+    }
+    return '52428800'
+}
+
 function Invoke-McpInitialize {
     param(
         [string]$TargetHost = '127.0.0.1',
@@ -179,10 +189,23 @@ if (-not (Test-TcpPort -Port $CdpPort)) {
 }
 Write-Host ('CDP 端口 ' + $CdpPort + ' 已开放')
 
-# 已在运行则直接回报
+# 端口已开放时先核验确是可用 MCP，避免把无关监听当成已启动
 if (Test-TcpPort -Port $McpPort) {
     Write-Host ''
-    Write-Host ('端口 ' + $McpPort + ' 已开放：Playwright MCP 看起来已在运行，跳过启动。') -ForegroundColor Yellow
+    Write-Host ('端口 ' + $McpPort + ' 已开放，正在核验 MCP ...') -ForegroundColor Yellow
+    $sseProbe = Get-HttpProbe -Port $McpPort -Path '/sse'
+    $mcpProbe = Get-HttpProbe -Port $McpPort -Path '/mcp'
+    $initProbe = Invoke-McpInitialize -Port $McpPort
+    $sseOk = ($sseProbe -match '^HTTP/1\.[01] 200') -and ($sseProbe -match '(?i)text/event-stream')
+    $mcpOk = ($initProbe -match '^HTTP/1\.[01] 200')
+    Write-Host ('GET /sse  -> ' + $sseProbe)
+    Write-Host ('GET /mcp  -> ' + $mcpProbe)
+    Write-Host ('POST /mcp initialize -> ' + $initProbe)
+    if ((-not $sseOk) -and (-not $mcpOk)) {
+        Write-Error ('端口 ' + $McpPort + ' 已开放，但 /sse 与 /mcp 探测均未确认可用的 MCP 实例。可能被无关进程占用或已假死，本次不跳过。') -ErrorAction Continue
+        exit 1
+    }
+    Write-Host ('端口 ' + $McpPort + ' 已由可用的 Playwright MCP 监听，跳过启动。') -ForegroundColor Yellow
     if (Test-Path -LiteralPath $PidFile) {
         $ep = (Get-Content -LiteralPath $PidFile -Raw -Encoding UTF8).Trim()
         $pr = Get-Process -Id ([int]$ep) -ErrorAction SilentlyContinue
@@ -198,12 +221,14 @@ if (Test-TcpPort -Port $McpPort) {
 $nodeExe = (Get-Command node.exe -ErrorAction Stop).Source
 Write-Host ('node          : ' + $nodeExe + ' (' + (& node.exe -v) + ')')
 
+$McpOutputMaxSize = Get-BrowseKitMcpOutputMaxSize
 $argList = @(
     ('"' + $CliPath + '"'),
     '--cdp-endpoint', $CdpUrl,
     '--port', [string]$McpPort,
     '--host', $BindHost,
-    '--allowed-hosts', $AllowedHosts
+    '--allowed-hosts', $AllowedHosts,
+    '--output-max-size', $McpOutputMaxSize
 )
 
 Write-Host ''
