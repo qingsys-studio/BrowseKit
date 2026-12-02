@@ -2,9 +2,8 @@
   "name": "mcp-host",
   "version": "1.0.0",
   "description": "",
-  "main": "index.js",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "test": "node -e \"process.exit(require('fs').existsSync('node_modules/@playwright/mcp/cli.js')?0:1)\" && node ./node_modules/@playwright/mcp/cli.js --help"
   },
   "keywords": [],
   "author": "",

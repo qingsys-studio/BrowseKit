@@ -1,195 +1,237 @@
 # 018-BrowseKit 技术架构与组装说明
 
-> **文档定位**：记录 `018-BrowseKit` 的整体组件构成、通信链路、沙箱边界与核心运维基线。  
-> **建议存放位置**：`E:\01_Work\01_PersonalProjects\018-BrowseKit\ARCHITECTURE.md`（位于项目根目录、容器挂载沙箱 `/workspace` 之外，防止被自动化工具误改，且打开项目即可速查）。  
-> **最后更新**：2026-11-24（v1.0.3 三入口、开发隔离与按需槽位）
-> **当前版本：v1.0.3**
+> **文档定位**：本文件是 `018-BrowseKit` 的单一事实源，记录组件构成、通信链路、沙箱边界与运维基线。  
+> **存放位置**：仓库根目录 `018_browsekit.md`。它位于容器沙箱 `/workspace` 之外。  
+> **最后更新**：2026-12-02  
+> **当前版本**：v1.0.3
+
+简要入口、端口表和测试命令见仓库根目录 `README.md`。
 
 ---
 
 ## 1. 项目定位与核心目标
 
-`018-BrowseKit` 是一套运行于 Windows 11 本地的**全网页化 AI 浏览器自动化与标书分析基础设施**，主要用于政采/军采机会筛查、多平台招投标信息获取及日常工程资料收集。
+`018-BrowseKit` 运行在 Windows 11 上，由宿主机 PowerShell 脚本和 Docker 编排组成，提供 AI 浏览器自动化与文档处理设施，用于政采/军采机会筛查、多平台招投标信息获取及日常工程资料收集。
 
 核心设计原则：
-1. **脱离 IDE 依赖，全网页化**：不依赖 Cursor 或 Codex，使用独立网页控制台操作，原生适配接入 `015-FamilyOS` 网关与 Homarr 看板。
-2. **复用真实登录态，拒绝脆弱模拟登录**：由人工在独立 Chrome 中正常登录账号并保留会话，自动化层仅做页面接管，不触碰密码、不做反爬对抗。
-3. **长任务防失忆、可续跑、可审计**：任务状态强制落盘到 Markdown 账本文件，不依赖易遗忘的模型对话上下文。
-4. **严格沙箱隔离与只读红线**：模型仅能读写 `/workspace` 沙箱，严禁触碰报名、投标、付款等外部写入操作。
+
+1. **独立网页控制台**：使用 Open WebUI 操作。Phase 4 仍待把该控制台接入 `015-FamilyOS` 的统一入口；托盘目前会打开端口 `7580` 上的控制台页面。
+2. **复用真实登录态**：由人工在专用 Chrome 中登录并保留会话。自动化层通过 CDP 接管页面，不触碰密码，不做反爬对抗。
+3. **长任务可续跑**：任务状态写入工作区 Markdown 账本。
+4. **沙箱与业务红线**：模型只读写对应环境映射进容器的 `/workspace`。报名、投标、付款等外部写入动作不在自动化范围内。
 
 ---
 
 ## 2. 系统组件清单
 
-整套工具拆分为 5 个解耦模块，分布在 **Docker 容器**、**Windows 11 宿主机** 和 **云端模型 API** 三层：
-
-| 层级 | 组件名称 | 运行位置 / 镜像 | 监听地址与端口 | 核心职责 |
+| 层级 | 组件 | 运行位置 / 镜像 | 监听 | 职责 |
 | :--- | :--- | :--- | :--- | :--- |
-| **1. 网页控制台** | **Open WebUI** (`browsekit-webui`) | Docker 容器（v0.13.4） | `3000`（容器内 `8080`） | 提供独立网页交互界面、自定义助手管理、工具调用可视化及用户权限管理（已关闭自助注册）。 |
-| **2. 推理大脑** | **DeepSeek-V4.1-Flash** + 自定义预设「政采筛查浏览器助手」 | 云端 OpenAI 兼容接口 (`https://api.deepseek.com/v1`) | HTTPS 出站 | 负责页面理解、多模态看图、标书筛查与工具编排；启用原生函数调用（Native）与低温度（`0.2`）。 |
-| **3. 浏览器执行层** | **AI 专用 Chrome**（Chrome 157） + **`@playwright/mcp`** | Windows 11 宿主机（PowerShell 5.1 启动） | Chrome CDP: `8933`<br>MCP: `127.0.0.1:8931` | 专用 Chrome 使用独立 `chrome-profile` 保存真实登录态并将下载路径锁死在 `workspace\inbox\`；Playwright MCP 通过 CDP 接管浏览器，暴露页面快照、点击、切标签页、截图等能力。 |
-| **4. 文件与解析层** | **`browsekit-tools:local`**（基于 `mcpo` 自定义构建，1.87 GB） | Docker 容器（`browsekit-net`） | `127.0.0.1:8932` → 容器 `8000` | 受 `MCPO_API_KEY` 保护的两套 OpenAPI 工具：<br>• **`/filesystem`**：`/workspace` 内的读写、建目录、移动与重命名；<br>• **`/markitdown`**：内置 **LibreOffice 7.4.7.2 无头版** + **MarkItDown**，透明支持 `.docx`/`.doc`/`.pdf`/`.xlsx`/`.xls`/`.rtf` 等全格式全文提取。 |
-| **5. 任务账本层** | **Local Workspace** | 宿主机 `workspace\` 映射至容器 `/workspace` | 本地卷挂载 | 存放防失忆模板、静默下载收件箱及按项目分目录归档的任务报告与采购文件。 |
+| 网页控制台 | Open WebUI（`browsekit-webui`） | `ghcr.io/open-webui/open-webui:main@sha256:d6c085678f7e3f474aa2a92ac9831cb68759dcfd951de250ebbb37dac5cd0255` | 生产 `127.0.0.1:3000` → 容器 `8080` | 对话、助手、工具调用。自助注册由 `ENABLE_SIGNUP` 决定，示例值为 `true`。 |
+| 推理 | DeepSeek 兼容接口上的预设「政采筛查浏览器助手」 | `OPENAI_API_BASE_URLS` 所指的 HTTPS 接口 | 出站 HTTPS | 页面理解、筛查与工具编排。预设使用原生函数调用，Temperature `0.2`。 |
+| 浏览器执行层 | 专用 Chrome + `@playwright/mcp` `0.0.86` | Windows 11 宿主机，PowerShell 5.1 | CDP `8933`；MCP `127.0.0.1:8931` | 独立用户目录保存登录态，下载落到工作区 `inbox/`。MCP 以 `--cdp-endpoint` 附着，并带 `--output-max-size`。 |
+| 文件与解析 | `browsekit-tools` | 基于 `ghcr.io/open-webui/mcpo:main@sha256:1e82c9555c19e50b80745705f32b47a2647589f35279527b5118ecd3a71bd467` 构建 | 生产 `127.0.0.1:8932` → 容器 `8000` | Bearer `MCPO_API_KEY`。`/filesystem` 与 `/markitdown`。 |
+| 任务账本 | 工作区卷 | 宿主机工作区映射为容器 `/workspace` | 本地卷 | 模板、收件箱、按任务归档的报告与采购文件。 |
+
+镜像标签：
+
+| 编排 | 工具镜像标签 |
+| :--- | :--- |
+| `docker/docker-compose.yml` | `browsekit-tools:local` |
+| `docker/docker-compose.dev.yml` | `browsekit-tools:dev` |
+| `docker/docker-compose.prod.yml` | `browsekit-tools:__BROWSEKIT_VERSION__`（打包时替换为版本号） |
+
+开发容器名为 `browsekit-webui-dev`、`browsekit-tools-dev`，网络为 `browsekit-net-dev`。生产容器名为 `browsekit-webui`、`browsekit-tools`，网络为 `browsekit-net`。
+
+`browsekit-tools:dev` 中实测的无头 LibreOffice 为 `7.4.7.2`。
 
 ---
 
-## 3. 整体组装与数据流转
+## 3. 工具镜像与 MCP 契约
 
-### 3.1 架构拓扑
+`docker/tools/Dockerfile` 在上述 mcpo 摘要之上安装无头 LibreOffice，并预装依赖，容器启动时不再为这些组件联网拉取：
+
+| 组件 | 锁定版本 | 容器内位置 |
+| :--- | :--- | :--- |
+| `mcp` | `1.30.0` | `/opt/doc-mcp-venv` |
+| `markitdown[docx,pdf,xlsx,pptx]` | `0.1.9` | 同上 |
+| `python-docx` | `1.2.0` | 同上 |
+| `@modelcontextprotocol/server-filesystem` | `1.0.0` | 全局命令 `mcp-server-filesystem` |
+
+`docker/mcpo-config.json`：
+
+- `filesystem`：`mcp-server-filesystem /workspace`
+- `markitdown`：`/opt/doc-mcp-venv/bin/python /opt/doc-mcp/server.py`
+
+`server.py` 通过 `mcp.server.fastmcp.FastMCP` 暴露两个工具：
+
+| 工具 | 签名 | 行为 |
+| :--- | :--- | :--- |
+| `convert_to_markdown` | `(uri: str) -> str` | 把 `/workspace` 内的文档转为 Markdown。`.docx`、`.pdf`、`.xlsx`、`.pptx`、`.html` 等直接交给 MarkItDown。`.doc`、`.rtf`、`.wps`、`.xls` 等先在隔离临时目录用 `soffice --headless` 转换，超时 90 秒，用完删除临时目录与 profile。直接转换失败时按后缀再兜底一次 LibreOffice。源文件只读。 |
+| `markdown_to_docx` | `(md_path: str, docx_path: str = "") -> str` | 把 `/workspace` 内的 `.md` / `.markdown` 渲染为 Word。`docx_path` 为空时，输出与源文件同目录、同名的 `.docx`。 |
+
+路径校验使用 `os.path.realpath` 之后的 `Path.relative_to(/workspace)`：
+
+- `/workspace` 内的普通文件放行；
+- `../` 目录穿越拒绝；
+- `/workspace-evil/...` 这类前缀相邻路径拒绝；
+- 指向 `/workspace` 外部的符号链接在 `realpath` 之后拒绝；
+- `file://` 的 netloc 只允许空或 `localhost`。
+
+输出路径走 `_resolve_output_path(docx_path, src)`，同样必须落在 `/workspace` 内，且不能与源文件相同。
+
+宿主机 Playwright MCP：
+
+- 锁定 `@playwright/mcp` `0.0.86`（随包的 `playwright` 为 `1.66.0-alpha-2026-11-18`）。
+- CLI 为 `mcp-host/node_modules/@playwright/mcp/cli.js`。
+- 端口已占用时，先探测再决定是否跳过启动。`GET /sse` 返回 HTTP 200 且 `Content-Type` 含 `text/event-stream`，或 `POST /mcp` 的 `initialize` 返回 HTTP 200，才视为已有可用实例。
+- 启动参数包含 `--output-max-size`。取值顺序：`BROWSEKIT_MCP_OUTPUT_MAX_SIZE`，空白时 `PLAYWRIGHT_MCP_OUTPUT_MAX_SIZE`；须为大于 0 的整数，否则 `52428800`（50 MiB）。
+- Open WebUI 中登记的浏览器工具地址是 `http://host.docker.internal:8931/mcp`。
+
+---
+
+## 4. 组装与一次筛标链路
 
 ```text
-[用户浏览器访问 Open WebUI :3000]
+[浏览器访问 Open WebUI :3000]
               │
               ▼
 ┌──────────────────────────────────────────────────────────┐
-│ Docker 内部网络 (browsekit-net)                           │
+│ Docker 网络 browsekit-net                                │
 │                                                          │
-│  ┌──────────────────────┐    OpenAPI + Bearer Key        │
-│  │   browsekit-webui    │ ────────────────────────────┐  │
-│  │   (Open WebUI)       │                             ▼  │
-│  └──────────┬───────────┘          ┌───────────────────┐ │
-│             │                      │ browsekit-tools   │ │
-│  ① 发送提示词与工具描述             │  • /filesystem    │ │
-│     接收结构化工具调用              │  • /markitdown    │ │
-│             │                      │ (LO 7.4 + Python) │ │
-│             ▼                      └─────────┬─────────┘ │
-│  [DeepSeek API 云端]                         │ 只读写    │
-└─────────────┼────────────────────────────────┼───────────┘
-              │ ② MCP (Streamable HTTP)        │ 卷挂载
-              │   host.docker.internal:8931    │ (/workspace)
-              ▼                                ▼
+│  browsekit-webui ── OpenAPI + Bearer ── browsekit-tools  │
+│       │                              /filesystem         │
+│       │                              /markitdown         │
+│       ▼                                      │           │
+│  模型 HTTPS 出站                              │ /workspace │
+└───────┼──────────────────────────────────────┼───────────┘
+        │ host.docker.internal:8931/mcp        │
+        ▼                                      ▼
 ┌──────────────────────────────────────────────────────────┐
-│ Windows 11 宿主机                                         │
-│                                                          │
-│  ┌──────────────────────┐         ┌───────────────────┐  │
-│  │  @playwright/mcp     │         │ workspace\        │  │
-│  │  (127.0.0.1:8931)    │         │  ├─ inbox\ ◄──────┼──┼─ Chrome 静默下载
-│  └──────────┬───────────┘         │  ├─ templates\    │  │
-│             │ CDP 远程调试 (:8933) │  └─ tasks\        │  │
-│             ▼                     └───────────────────┘  │
-│  ┌──────────────────────┐                                │
-│  │  AI 专用 Chrome       │ ◄─── 人工登录真实账号          │
-│  │  (独立 chrome-profile)│ ──── 访问招标雷达 / 政采网     │
-│  └──────────────────────┘                                │
+│ Windows 11                                               │
+│  @playwright/mcp 127.0.0.1:8931 ── CDP :8933 ── Chrome   │
+│  工作区 inbox / templates / tasks                         │
 └──────────────────────────────────────────────────────────┘
 ```
 
-### 3.2 单次筛标任务的完整执行链路
-
-1. **入口就位**：用户在专用 Chrome 中手动打开并登录目标站点（如招标雷达/标标达、政采网等），停留在列表页。
-2. **建立账本**：用户在 Open WebUI 选中「政采筛查浏览器助手」发指令；模型首先调用 `/filesystem` 读取 `/workspace/templates/`，在 `/workspace/tasks/YYYY-MM-DD_站点_主题/` 下初始化 `GOAL.md`、`PROGRESS.md`、`REPORT.md` 与 `files/`。
-3. **浏览与筛查**：模型通过 `host.docker.internal:8931/mcp` 读取当前页面结构快照（snapshot），按预算与行业标准初筛列表；点击候选标题切入新标签页核查详情（聚合站允许点击「阅读原文」跳原发布站查正文与公开附件），每核查 1–3 条即更新 `PROGRESS.md` 断点。
-4. **无弹窗下载与跨容器交接**：点击下载链接（严格只点 1 次，不等待 Playwright `download` 事件）后，专用 Chrome 将附件静默落盘至宿主机 `workspace\inbox\`；模型等待 3–5 秒后直接通过 `/filesystem` 检查 `/workspace/inbox/`，确认无 `.crdownload` / `.tmp` 临时文件残留。
-5. **全格式标书解析**：模型将文件路径传入 `/markitdown`（`convert_to_markdown`）：
-   - `.docx` / `.pdf` / `.xlsx` / `.pptx` / `.html` 等由 MarkItDown 直接提取；
-   - `.doc` / `.rtf` / `.wps` / `.xls` 等老旧 OLE2 格式由 `server.py` 在隔离临时目录自动唤起无头 LibreOffice（`soffice --headless`，超时 90 秒）转为 `.docx` / `.xlsx` 后提取全文，退出即清理临时目录与 profile，原文件只读不改。
-6. **分项目归档与汇报**：保留或待确认项目在任务目录 `files/` 下建立独立子文件夹（如 `files/01_项目简称/`）归档附件；按 8 项固定核查标准生成 `REPORT.md`，并在 Open WebUI 对话末尾输出固定 4 段汇报（基本情况、含官方链接的候选清单、本地档案路径、异常与待人工项）。
+1. 人工在专用 Chrome 中打开并登录目标站点，停在列表页。
+2. 在 Open WebUI 选中「政采筛查浏览器助手」。模型经 `/filesystem` 读取模板，在 `/workspace/tasks/YYYY-MM-DD_站点_主题/` 下准备 `GOAL.md`、`PROGRESS.md`、`REPORT.md` 与 `files/`。
+3. 模型经 `host.docker.internal:8931/mcp` 读取页面快照，按条件初筛，并更新 `PROGRESS.md`。
+4. 下载附件落入宿主机工作区 `inbox/`。模型经 `/filesystem` 确认 `/workspace/inbox/` 中没有未完成的临时文件。
+5. 模型把路径交给 `/markitdown` 的 `convert_to_markdown`。需要交回 Word 时使用 `markdown_to_docx`。
+6. 保留或待确认的项目在 `files/` 下分目录归档，并生成 `REPORT.md`。
 
 ---
 
-## 4. 目录结构与边界约束
+## 5. 目录结构
 
 ```text
-E:\01_Work\01_PersonalProjects\018-BrowseKit\
-├─ ARCHITECTURE.md          # 本架构文档（位于沙箱外）
-├─ chrome-profile\          # AI 专用 Chrome 独立配置与登录态（严禁挂载进容器）
-├─ docker\                  # 容器编排与自定义工具镜像（严禁挂载进工具容器）
-│  ├─ .env                  # 密钥配置（WEBUI_SECRET_KEY / MCPO_API_KEY 等，严禁明文入库）
-│  ├─ docker-compose.yml    # 编排 browsekit-webui 与 browsekit-tools
-│  ├─ mcpo-config.json      # 注册 filesystem 与自定义 markitdown 服务
-│  └─ tools\
-│     ├─ Dockerfile         # 基于 ghcr.io/open-webui/mcpo:main，预装 LO 7.4.7.2 与 venv
-│     └─ server.py          # FastMCP (mcp>=1.2,<2) 包装器：路径沙箱 + LO 透明转换
-└─ workspace\               # 容器唯一可读写沙箱（映射为容器内 /workspace）
-   ├─ inbox\                # 专用 Chrome 唯一静默下载落点（处理完清空）
-   ├─ templates\            # GOAL.md / PROGRESS.md / REPORT.md 标准模板
-   └─ tasks\                # 按日期与任务隔离的档案目录
-      └─ YYYY-MM-DD_站点_主题\
-         ├─ GOAL.md         # 任务目标与筛选边界
-         ├─ PROGRESS.md     # 实时断点、列表全量初筛表与异常记录
-         ├─ REPORT.md       # 候选项目 8 项固定核查报告
-         └─ files\
-            └─ 01_项目简称\  # 按项目独立归档的招标文件与附件
+<REPO_ROOT>/
+├─ README.md
+├─ 018_browsekit.md
+├─ 01_提交GitHub.bat
+├─ 02_制作Release.bat
+├─ templates/                 # GOAL.md、PROGRESS.md、REPORT.md；可入库
+├─ mcp-host/                  # @playwright/mcp 0.0.86 与 npm test
+├─ scripts/
+│  ├─ Dev-BrowseKit.ps1
+│  ├─ Start-BrowseKitAll.ps1
+│  ├─ Stop-BrowseKitAll.ps1
+│  ├─ Start-AIChrome.ps1
+│  ├─ Start-PlaywrightMcp.ps1
+│  ├─ Stop-BrowseKitHost.ps1
+│  ├─ Slot-BrowseKit.ps1
+│  ├─ slot.bat
+│  ├─ BrowseKit.Common.ps1
+│  ├─ dev/                    # git-publish.ps1、make-release.ps1
+│  ├─ release/                # 版本解析与打包；runtime/ 含 03_发布Prod.bat
+│  └─ prod/                   # 生产启停、托盘与桌面辅助
+└─ docker/
+   ├─ .env.example
+   ├─ docker-compose.yml
+   ├─ docker-compose.dev.yml
+   ├─ docker-compose.prod.yml
+   ├─ mcpo-config.json
+   └─ tools/
+      ├─ Dockerfile
+      ├─ server.py
+      └─ tests/test_server.py
+
+运行时目录不入库：
+  chrome-profile/  chrome-profile-dev/  chrome-profile-slotN/
+  workspace/       workspace-dev/       workspace-slotN/
+  .run/            .run-dev/             .run-slotN/
 ```
 
+生产数据位于 `<PROD_ROOT>/data/`，其中包括 `chrome-profile`、`workspace`、`.env` 与 `.run`。开发目录中的同名运行时目录只服务本机开发与槽位，不打进 Release。可入库模板在根目录 `templates/`，打包后进入发布物的 `workspace-templates/`。
+
 ---
 
-## 5. 安全隔离与工程红线
+## 6. 端口与环境隔离
 
-| 维度 | 具体落盘措施 |
+| 环境 | WebUI | MCP | MCPO | Chrome CDP | 配置目录 | 工作区 | 状态目录 |
+| :--- | ---: | ---: | ---: | ---: | :--- | :--- | :--- |
+| 生产 / 槽位 1 | 3000 | 8931 | 8932 | 8933 | `<PROD_ROOT>/data/chrome-profile` | `<PROD_ROOT>/data/workspace` | `<PROD_ROOT>/data/.run` |
+| 开发（各 +10） | 3010 | 8941 | 8942 | 8943 | `chrome-profile-dev/` | `workspace-dev/` | `.run-dev/` |
+| 槽位 2 | — | 8962 | — | 8952 | `chrome-profile-slot2/` | `workspace-slot2/` | `.run-slot2/` |
+| 槽位 3 | — | 8963 | — | 8953 | `chrome-profile-slot3/` | `workspace-slot3/` | `.run-slot3/` |
+| 槽位 N（4–9） | — | 8960+N | — | 8950+N | `chrome-profile-slotN/` | `workspace-slotN/` | `.run-slotN/` |
+| 托盘控制台 | — | — | — | — | 默认打开的页面端口为 `7580` | — | — |
+
+槽位 N≥2 不启动第二套 Open WebUI 或 MCPO，也不随生产部署自动拉起。`scripts/slot.bat start 1` 不改动生产 Chrome。槽位启动后打印该槽的 MCP 地址，供需要时另行登记。
+
+| 维度 | 落点 |
 | :--- | :--- |
-| **网络隔离** | Playwright MCP（`8931`）与工具服务（`8932`）全部收紧绑定在 `127.0.0.1`，外网与局域网无法直连。 |
-| **账号隔离** | Open WebUI 已关闭「新注册用户」开关，仅管理员可登录；`browsekit-tools` 接口强制要求 `Bearer MCPO_API_KEY` 鉴权。 |
-| **文件沙箱** | `browsekit-tools` 仅挂载 `../workspace:/workspace`（读写）与 `mcpo-config.json`（只读），绝不挂载 `.env`、项目根目录或 `chrome-profile`。`server.py` 额外执行 `os.path.realpath` 校验，拦截一切 `../` 穿透与 `/workspace` 外路径访问。 |
-| **浏览器隔离** | 专用 Chrome 使用独立 `--user-data-dir`，与日常个人浏览器进程和 Cookie 完全物理隔离。 |
-| **业务动作红线** | 助手系统提示词硬性禁止点击「报名」「提交」「投标」「付款」「修改账号」等外部写入按钮；遇登录墙、图形/滑块/短信验证码或必须报名才可下载的文件时，原地停下交人工处理。 |
+| 网络 | WebUI、MCP、MCPO 绑定 `127.0.0.1`。容器通过 `host.docker.internal` 访问宿主机 MCP。 |
+| 账号 | `ENABLE_SIGNUP` 与 `docker/.env.example` 一致，示例为 `true`，用于创建本地管理员；建号后建议改为 `false`。`browsekit-tools` 要求 `Bearer MCPO_API_KEY`。 |
+| 文件 | 工具容器只挂载对应工作区和只读 `mcpo-config.json`。不挂载 `.env`、仓库根或 `chrome-profile`。`server.py` 用 `realpath` 拒绝越界、前缀混淆和外部符号链接。 |
+| 浏览器 | 专用 Chrome 使用独立 `--user-data-dir`。可执行文件优先取已存在的 `BROWSEKIT_CHROME_EXE`，否则查找标准安装位置下的 `Google\Chrome\Application\chrome.exe`。 |
+| 业务 | 助手提示词禁止自动化点击报名、提交、投标、付款、修改账号。遇到登录墙或验证码时停在原地，交给人工。 |
 
 ---
 
-## 6. Open WebUI 关键配置基线（重建/迁移参考）
+## 7. Open WebUI 基线
 
-### 6.1 外部连接（模型接口）
-- **URL**：`https://api.deepseek.com/v1`
-- **认证**：Bearer（DeepSeek 官方 API Key）
-- **基础模型**：`DeepSeek-V4.1-Flash`（确认开启 **视觉 Vision** 能力）
+### 7.1 模型连接
 
-### 6.2 外部工具服务器（扩展功能）
-| 名称 | 类型 | URL | 认证方式 |
+- 地址来自 `OPENAI_API_BASE_URLS`。示例文件写的是 DeepSeek 兼容接口。
+- 认证为 Bearer，密钥放在 `OPENAI_API_KEYS`。
+- 基础模型使用具备视觉能力的 DeepSeek 模型。
+
+### 7.2 外部工具
+
+| 名称 | 类型 | URL | 认证 |
 | :--- | :--- | :--- | :--- |
 | 工作区文件 | OpenAPI | `http://browsekit-tools:8000/filesystem` | Bearer (`MCPO_API_KEY`) |
 | 文档解析 | OpenAPI | `http://browsekit-tools:8000/markitdown` | Bearer (`MCPO_API_KEY`) |
-| 浏览器控制 | MCP (Streamable HTTP) | `http://host.docker.internal:8931/mcp` | 无（None） |
+| 浏览器控制 | MCP | `http://host.docker.internal:8931/mcp` | 无 |
 
-### 6.3 自定义助手预设
-- **名称**：`政采筛查浏览器助手`
-- **模型 ID**：`procurement-assistant`
-- **基础模型**：`DeepSeek-V4.1-Flash`
-- **工具勾选**：工作区文件、文档解析、浏览器控制（关闭未配置的「代码解释器」与「终端」）
-- **高级参数**：函数调用 = **原生模式（Native）**，Temperature = **`0.2`**
+### 7.3 助手预设
 
----
+- 名称：`政采筛查浏览器助手`
+- 模型 ID：`procurement-assistant`
+- 工具：工作区文件、文档解析、浏览器控制
+- 函数调用：原生模式（Native）
+- Temperature：`0.2`
 
-## 7. 项目进度与维护备忘
-
-### 当前里程碑
-- [x] **Phase 0 & 1**：宿主机只读勘察、`018-BrowseKit` 目录与模板初始化、专用 Chrome + Playwright MCP 接管与下载锁死 `inbox\`。
-- [x] **Phase 2**：Open WebUI 与 `browsekit-tools` 容器化编排上线，三大工具全链路验证 HTTP 200。
-- [x] **Phase 3**：政采网与招标雷达实机闭环验收；容器补齐 LibreOffice 7.4.7.2 无头转换（实测老版 `.doc` 6.5 秒提取 53,463 字符）；升级分项目归档、阅读原文跳转与 4 段带链接汇报提示词。
-- [ ] **Phase 4**：将 Open WebUI 按 `015-FamilyOS` 现有 `apps.json`、Nginx 反代与 Homarr 机制正式接入统一入口。
-
-### 关键运维注意点
-1. **依赖版本锁定**：`docker/tools/Dockerfile` 中有意将 Python `mcp` 依赖锁定在 `mcp>=1.2,<2`（2.x 版本已将 `FastMCP` 重命名为 `MCPServer`），后续升级依赖时需同步调整 `server.py`。
-2. **密钥轮换方法**：如需轮换本地 `MCPO_API_KEY`，修改 `docker/.env` 后仅需执行 `docker compose up -d browsekit-tools`，再在 Open WebUI「管理员面板 → 设置 → 扩展功能」同步更新 `filesystem` 与 `markitdown` 两条 Bearer 密钥即可。
-3. **版本发布**：与台账相同，先双击 `01_提交GitHub.bat`，再双击 `02_制作Release.bat`，最后到 `E:\01_Work\03_Release\01_Personal\018-BrowseKit\<版本>\scripts\03_发布Prod.bat` 发布。正式登录态在 `E:\01_Work\04_Prod\01_Personal\018-BrowseKit\data\`，发布只新增版本目录并切换 `current.txt`。
+轮换 `MCPO_API_KEY` 时，更新对应环境的 `.env`，重新创建工具容器，再在 Open WebUI 的扩展功能里同步 `filesystem` 与 `markitdown` 两条 Bearer。
 
 ---
 
-## 8. v1.0.3 提交流程、Release 与按需槽位
-
-正式数据在 `E:\01_Work\04_Prod\01_Personal\018-BrowseKit\data\`（`chrome-profile`、`workspace`、`.env`、`.run`）。开发目录里的同名文件夹只给本地保留，不参与发布，也不会被 Git 提交。
+## 8. 启动、槽位与发布
 
 ### 8.1 三个批处理
 
-顺序与台账系统一致：
-
-| 顺序 | 入口 | 位置 | 作用 |
+| 顺序 | 入口 | 调用 | 作用 |
 | :--- | :--- | :--- | :--- |
-| 1 | `01_提交GitHub.bat` | 开发目录 | 检查敏感文件后提交并 `git push`。不制作 Release，不发布 Prod。需要已配置 `origin`。公开仓库、提交和推送都只确认 `Y` 或 `N`。 |
-| 2 | `02_制作Release.bat` | 开发目录 | 只接受已经推到 GitHub、且工作区干净的修订。自动查看已有 Release 目录和 Prod 版本号，取最大号后补丁加一，打包到新的 `vX.Y.Z` 目录，不覆盖旧版本。不安装、不升级 Prod。确认只按 `Y` 或 `N`。 |
-| 3 | `scripts\03_发布Prod.bat` | Release 包内 | 把该版本复制到 `04_Prod\01_Personal\018-BrowseKit\vX.Y.Z`，停止旧版本后把 `current.txt` 切过去，再启动。不覆盖 `data\`，不使用 `docker compose down -v`。确认是 `YES-PROD`。 |
+| 1 | 仓库根 `01_提交GitHub.bat` | `scripts/dev/git-publish.ps1` | 检查敏感文件后提交并推送。不制作 Release，不发布生产。 |
+| 2 | 仓库根 `02_制作Release.bat` | `scripts/dev/make-release.ps1` | 只接受已推送且工作区干净的修订。查看已有 Release 与生产版本号，补丁加一，打包到新的版本目录。 |
+| 3 | 发布包内 `scripts/03_发布Prod.bat` | 由 `scripts/release/runtime/03_发布Prod.bat` 与 `publish-prod.ps1` 打入发布包 | 把该版本复制到 `<PROD_ROOT>` 下的新版本目录，停止旧版本，切换 `current.txt`，再启动。保留 `<PROD_ROOT>/data`，不删除数据卷。 |
 
-开发目录只保留 `01_提交GitHub.bat` 和 `02_制作Release.bat`。本地调试直接运行 `scripts\Dev-BrowseKit.ps1`，`-Action up` 启动，`-Action down` 只停开发环境。
+`make-release.ps1`、`package-release.ps1`、`resolve-release-version.ps1` 与 `publish-prod.ps1` 解析根目录的顺序相同：非空参数，然后 `BROWSEKIT_RELEASE_ROOT` 或 `BROWSEKIT_PROD_ROOT`，最后才是内置默认位置。默认位置在文档中写成 `<RELEASE_ROOT>` 与 `<PROD_ROOT>`。
 
-### 8.2 端口对照
+本机开发直接运行 `scripts/Dev-BrowseKit.ps1`。本机一键启动是 `scripts/Start-BrowseKitAll.ps1`。
 
-| 环境 | WebUI | MCP Host | MCPO | Chrome CDP | 配置目录 | 工作区 | 状态目录 |
-| :--- | ---: | ---: | ---: | ---: | :--- | :--- | :--- |
-| 生产 / 槽位 1 | 3000 | 8931 | 8932 | 8933 | `04_Prod\...\data\chrome-profile\` | `04_Prod\...\data\workspace\` | `04_Prod\...\data\.run\` |
-| 开发（各 +10） | 3010 | 8941 | 8942 | 8943 | `chrome-profile-dev\` | `workspace-dev\` | `.run-dev\` |
-| 槽位 2（按需） | — | 8962 | — | 8952 | `chrome-profile-slot2\` | `workspace-slot2\` | `.run-slot2\` |
-| 槽位 3（按需） | — | 8963 | — | 8953 | `chrome-profile-slot3\` | `workspace-slot3\` | `.run-slot3\` |
-
-槽位 N（N≥2）的 CDP 为 `8950+N`，MCP 为 `8960+N`。槽位不启动第二套 Open WebUI，也不随生产部署自动拉起。
+### 8.2 槽位命令
 
 ```bat
 scripts\slot.bat start 2
@@ -197,12 +239,38 @@ scripts\slot.bat stop 2
 scripts\slot.bat status
 ```
 
-`slot.bat start 1` / `stop 1` 不会改动生产 Chrome。生产主槽由 `04_Prod` 的 `启动BrowseKit.bat` 管理，发布则走 Release 包里的 `03_发布Prod.bat`。
+`status` 展示槽位 1–3。`start` / `stop` 可指定 2–9。
 
-### 8.3 无黑框
+### 8.3 托盘
 
-生产 MCP Host 隐藏启动，PID 写在 Prod `data\.run\playwright-mcp.pid`。托盘与热键随 `启动BrowseKit.bat` 隐藏驻留。专用 Chrome 仍是普通窗口，并在启动后送入第 2 虚拟桌面。三个批处理都像台账一样在结束时等待按键，方便看完结果。
+生产 MCP 隐藏启动，PID 写在生产 `.run/playwright-mcp.pid`。托盘随生产启动入口驻留，默认打开的控制台页面使用端口 `7580`。专用 Chrome 仍是普通窗口。
 
-### 8.4 发布与忽略
+### 8.4 忽略规则
 
-`.gitignore` 覆盖 `chrome-profile/`、`chrome-profile-*`、`workspace/`、`workspace-*`、`.run/`、`.run-*`、`.env` 与日志。可入库的任务模板在根目录 `templates\`，打进 Release 时变成 `workspace-templates\`。`01_提交GitHub.bat` 会拒绝上述路径和密钥特征。Release 包不含登录态、任务报告和 `.env`。
+`.gitignore` 覆盖 `chrome-profile/`、`chrome-profile-*`、`workspace/`、`workspace-*`、`.run/`、`.run-*`、`.env` 与日志。`01_提交GitHub.bat` 会拒绝这些路径和密钥特征。Release 包不含登录态、任务报告和 `.env`。
+
+---
+
+## 9. 测试与进度
+
+### 9.1 自动化测试
+
+容器内文档测试使用标准库 `unittest`，通过临时目录替换 `server.WORKSPACE`，不读写真实工作区：
+
+```text
+docker run --rm --network none --entrypoint /opt/doc-mcp-venv/bin/python -v "<REPO_ROOT>/docker/tools/tests:/tests:ro" browsekit-tools:dev -m unittest discover -s /tests -v
+```
+
+宿主机 MCP CLI 冒烟：
+
+```text
+cd mcp-host
+npm test
+```
+
+### 9.2 里程碑
+
+- [x] Phase 0 & 1：目录与模板、专用 Chrome、Playwright MCP、下载目录锁到 `inbox/`。
+- [x] Phase 2：Open WebUI 与 `browsekit-tools` 编排，三条工具链路可用。
+- [x] Phase 3：政采与招标站点闭环；LibreOffice 无头转换；分项目归档。
+- [ ] Phase 4：按 `015-FamilyOS` 的现有入口机制正式接入统一控制台。托盘已能打开 `7580` 端口上的控制台页面，接入本身尚未完成。
