@@ -72,17 +72,25 @@ if (Test-Path -LiteralPath $PidFile) {
         if ($proc) {
             $cmd = ''
             try { $w = Get-CimInstance Win32_Process -Filter ('ProcessId = ' + $targetPid) -ErrorAction SilentlyContinue; if ($w) { $cmd = [string]$w.CommandLine } } catch { }
-            if ($proc.ProcessName -match '^node' -and $cmd -match '(?i)playwright') {
+            $looksLikeMcp = ($proc.ProcessName -match '^node') -and ($cmd -match '(?i)playwright') -and ($cmd -match '(?i)mcp')
+            if ($looksLikeMcp) {
                 Stop-Process -Id $targetPid -Force -ErrorAction SilentlyContinue
-                Write-Host ('    已停止 MCP PID ' + $targetPid) -ForegroundColor Green
+                if (Get-Process -Id $targetPid -ErrorAction SilentlyContinue) {
+                    Write-Warning ('PID ' + $targetPid + ' 已确认是 MCP，但停止后进程仍在。已保留 PID 文件。')
+                } else {
+                    Remove-Item -LiteralPath $PidFile -Force -ErrorAction SilentlyContinue
+                    Write-Host ('    已停止 MCP PID ' + $targetPid) -ForegroundColor Green
+                }
             } else {
-                Write-Warning ('PID ' + $targetPid + ' 不像本次 MCP（可能已复用），未结束')
+                Write-Warning ('PID ' + $targetPid + ' 不像本次 MCP（需为 node，且命令行同时包含 playwright 与 mcp）。已放弃停止，保留 PID 文件。')
             }
         } else {
             Write-Host ('    PID ' + $targetPid + ' 已不存在') -ForegroundColor Yellow
+            Remove-Item -LiteralPath $PidFile -Force -ErrorAction SilentlyContinue
         }
+    } else {
+        Write-Warning ('PID 文件内容非法，未做进程操作，已保留 PID 文件。')
     }
-    Remove-Item -LiteralPath $PidFile -Force -ErrorAction SilentlyContinue
 } else {
     Write-Host '    未发现 MCP PID 文件' -ForegroundColor Yellow
 }
