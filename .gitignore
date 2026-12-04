@@ -28,3 +28,7 @@ node_modules/
 **/__pycache__/
 *.pyc
 mcp-host/.playwright-mcp/
+
+# .NET 桌面壳构建产物
+desktop/**/bin/
+desktop/**/obj/
