@@ -115,7 +115,12 @@ namespace BrowseKit.Shell
     {
         public static long FindMainWindow(int[] processIds)
         {
-            return WindowEnum.FindMain(processIds);
+            return WindowEnum.FindMain(processIds, false);
+        }
+
+        public static long FindMainWindow(int[] processIds, bool includeHidden)
+        {
+            return WindowEnum.FindMain(processIds, includeHidden);
         }
 
         public static string[] ListMainWindows()
@@ -131,14 +136,84 @@ namespace BrowseKit.Shell
             return Native.GetForegroundWindow().ToInt64();
         }
 
+        public static void HideFallback(IntPtr hwnd)
+        {
+            if (hwnd == IntPtr.Zero || !Native.IsWindow(hwnd)) throw new InvalidOperationException("窗口句柄无效。");
+            Native.ShowWindow(hwnd, Native.SwHide);
+            if (Native.IsWindowVisible(hwnd)) throw new InvalidOperationException("隐藏窗口失败。");
+        }
+
+        public static bool IsWindowHidden(IntPtr hwnd)
+        {
+            if (hwnd == IntPtr.Zero || !Native.IsWindow(hwnd)) return false;
+            if (Native.IsWindowVisible(hwnd)) return false;
+            int cloaked;
+            int hr = Native.DwmGetWindowAttribute(hwnd, Native.DwmwaCloaked, out cloaked, 4);
+            if (hr != 0) return false;
+            return cloaked == 0;
+        }
+
         public static bool RestoreAndForeground(long hwndValue)
         {
             IntPtr hwnd = new IntPtr(hwndValue);
-            if (hwnd == IntPtr.Zero) return false;
-            if (!Native.IsWindow(hwnd)) return false;
-            if (Native.IsIconic(hwnd)) Native.ShowWindow(hwnd, Native.SwRestore);
-            else Native.ShowWindow(hwnd, Native.SwShow);
+            if (hwnd == IntPtr.Zero || !Native.IsWindow(hwnd)) return false;
 
+            Native.AllowSetForegroundWindow(Native.AsfwAny);
+
+            bool wasHidden = IsWindowHidden(hwnd);
+            if (wasHidden) Native.ShowWindow(hwnd, Native.SwShow);
+            if (Native.IsIconic(hwnd)) Native.ShowWindow(hwnd, Native.SwRestore);
+            else if (!wasHidden) Native.ShowWindow(hwnd, Native.SwShow);
+
+            if (ActivateForeground(hwnd, false)) return true;
+
+            uint breakFlags = Native.SwpNomove | Native.SwpNosize | Native.SwpShowwindow;
+            Native.SetWindowPos(hwnd, Native.HwndTopmost, 0, 0, 0, 0, breakFlags);
+            Native.SetWindowPos(hwnd, Native.HwndNotopmost, 0, 0, 0, 0, breakFlags);
+
+            for (int attempt = 0; attempt < 5; attempt++)
+            {
+                if (attempt > 0) Thread.Sleep(60);
+                int cloaked;
+                int hr = Native.DwmGetWindowAttribute(hwnd, Native.DwmwaCloaked, out cloaked, 4);
+                bool stillCloaked = hr == 0 && cloaked != 0;
+                if (stillCloaked && attempt < 4) continue;
+                if (ActivateForeground(hwnd, true)) return true;
+            }
+            return Native.GetForegroundWindow() == hwnd;
+        }
+
+        public static void DockSideBySide(IntPtr leftHwnd, IntPtr rightHwnd, double leftRatio)
+        {
+            if (leftHwnd == IntPtr.Zero || !Native.IsWindow(leftHwnd)) throw new InvalidOperationException("左侧窗口句柄无效。");
+            if (rightHwnd == IntPtr.Zero || !Native.IsWindow(rightHwnd)) throw new InvalidOperationException("右侧窗口句柄无效。");
+            if (double.IsNaN(leftRatio) || double.IsInfinity(leftRatio) || leftRatio <= 0d || leftRatio >= 1d) leftRatio = 0.42d;
+
+            RestoreIfMaximized(leftHwnd);
+            RestoreIfMaximized(rightHwnd);
+
+            Rectangle work = Screen.FromHandle(leftHwnd).WorkingArea;
+            int leftWidth = (int)Math.Round(work.Width * leftRatio);
+            if (leftWidth < 1) leftWidth = 1;
+            if (leftWidth >= work.Width) leftWidth = work.Width - 1;
+            int rightWidth = work.Width - leftWidth;
+            uint flags = Native.SwpNozorder | Native.SwpShowwindow;
+            Native.SetWindowPos(leftHwnd, IntPtr.Zero, work.Left, work.Top, leftWidth, work.Height, flags);
+            Native.SetWindowPos(rightHwnd, IntPtr.Zero, work.Left + leftWidth, work.Top, rightWidth, work.Height, flags);
+        }
+
+        private static void RestoreIfMaximized(IntPtr hwnd)
+        {
+            Native.WindowPlacement placement = Native.WindowPlacement.Create();
+            if (!Native.GetWindowPlacement(hwnd, ref placement)) return;
+            if (Native.IsZoomed(hwnd) || placement.ShowCmd == Native.SwShowMaximized)
+            {
+                Native.ShowWindow(hwnd, Native.SwRestore);
+            }
+        }
+
+        private static bool ActivateForeground(IntPtr hwnd, bool attachThreads)
+        {
             uint fgPid;
             IntPtr fg = Native.GetForegroundWindow();
             uint fgThread = 0;
@@ -149,13 +224,16 @@ namespace BrowseKit.Shell
 
             bool attachedFg = false;
             bool attachedTarget = false;
-            if (fgThread != 0 && fgThread != current) attachedFg = Native.AttachThreadInput(current, fgThread, true);
-            if (targetThread != 0 && targetThread != current) attachedTarget = Native.AttachThreadInput(current, targetThread, true);
+            if (attachThreads)
+            {
+                if (fgThread != 0 && fgThread != current) attachedFg = Native.AttachThreadInput(current, fgThread, true);
+                if (targetThread != 0 && targetThread != current) attachedTarget = Native.AttachThreadInput(current, targetThread, true);
+            }
             try
             {
                 Native.BringWindowToTop(hwnd);
                 Native.SetForegroundWindow(hwnd);
-                if (Native.GetForegroundWindow() != hwnd)
+                if (attachThreads && Native.GetForegroundWindow() != hwnd)
                 {
                     Native.keybd_event(Native.VkMenu, 0, 0, UIntPtr.Zero);
                     Native.SetForegroundWindow(hwnd);
@@ -190,6 +268,54 @@ namespace BrowseKit.Shell
         {
             if (hwnd == IntPtr.Zero) return;
             Native.UnregisterHotKey(hwnd, HotkeyId);
+        }
+
+        public static bool TryRegisterToggleHotkey(IntPtr hwnd, out string activeHotkey, out int lastError)
+        {
+            activeHotkey = "";
+            lastError = 0;
+            if (hwnd == IntPtr.Zero)
+            {
+                lastError = 1400;
+                return false;
+            }
+
+            if (Native.RegisterHotKey(hwnd, HotkeyId, Native.ModControl | Native.ModAlt | Native.ModNorepeat, Native.VkB))
+            {
+                activeHotkey = "Ctrl+Alt+B";
+                lastError = 0;
+                return true;
+            }
+            int first = Marshal.GetLastWin32Error();
+            int primaryError = first;
+            if (first != 1409)
+            {
+                if (Native.RegisterHotKey(hwnd, HotkeyId, Native.ModControl | Native.ModAlt, Native.VkB))
+                {
+                    activeHotkey = "Ctrl+Alt+B";
+                    lastError = 0;
+                    return true;
+                }
+                primaryError = Marshal.GetLastWin32Error();
+            }
+
+            if (first == 1409 || primaryError == 1409)
+            {
+                uint withShift = Native.ModControl | Native.ModShift | Native.ModAlt;
+                if (Native.RegisterHotKey(hwnd, HotkeyId, withShift | Native.ModNorepeat, Native.VkB)
+                    || Native.RegisterHotKey(hwnd, HotkeyId, withShift, Native.VkB))
+                {
+                    activeHotkey = "Ctrl+Shift+Alt+B";
+                    lastError = 0;
+                    return true;
+                }
+                lastError = Marshal.GetLastWin32Error();
+                if (lastError == 0) lastError = 1409;
+                return false;
+            }
+
+            lastError = primaryError;
+            return false;
         }
     }
 
@@ -627,7 +753,7 @@ namespace BrowseKit.Shell
 
     internal static class WindowEnum
     {
-        public static long FindMain(int[] processIds)
+        public static long FindMain(int[] processIds, bool includeHidden)
         {
             if (processIds == null || processIds.Length == 0) return 0;
             long best = 0;
@@ -638,7 +764,7 @@ namespace BrowseKit.Shell
                 Native.GetWindowThreadProcessId(hwnd, out pid);
                 if (!ContainsPid(processIds, (int)pid)) return true;
                 long area;
-                if (!IsChromeMain(hwnd, out area)) return true;
+                if (!IsChromeMain(hwnd, includeHidden, out area)) return true;
                 if (area > bestArea)
                 {
                     bestArea = area;
@@ -657,7 +783,7 @@ namespace BrowseKit.Shell
             Native.EnumProc proc = delegate (IntPtr hwnd, IntPtr lParam)
             {
                 long area;
-                if (!IsChromeMain(hwnd, out area)) return true;
+                if (!IsChromeMain(hwnd, false, out area)) return true;
                 uint pid;
                 Native.GetWindowThreadProcessId(hwnd, out pid);
                 rows.Add(hwnd.ToInt64().ToString() + "|" + pid.ToString());
@@ -677,7 +803,7 @@ namespace BrowseKit.Shell
             return false;
         }
 
-        private static bool IsChromeMain(IntPtr hwnd, out long area)
+        private static bool IsChromeMain(IntPtr hwnd, bool includeHidden, out long area)
         {
             area = 0;
             if (Native.GetWindow(hwnd, Native.GwOwner) != IntPtr.Zero) return false;
@@ -687,11 +813,18 @@ namespace BrowseKit.Shell
             int ex = Native.GetExStyle(hwnd);
             if ((ex & Native.WsExToolWindow) != 0) return false;
             if (Native.GetWindowTextLength(hwnd) <= 0) return false;
-            int cloaked;
-            Native.DwmGetWindowAttribute(hwnd, Native.DwmwaCloaked, out cloaked, 4);
-            if (!Native.IsWindowVisible(hwnd) && cloaked == 0) return false;
             Native.WindowPlacement placement = Native.WindowPlacement.Create();
             if (!Native.GetWindowPlacement(hwnd, ref placement)) return false;
+            int cloaked;
+            int cloakHr = Native.DwmGetWindowAttribute(hwnd, Native.DwmwaCloaked, out cloaked, 4);
+            if (cloakHr != 0) cloaked = 0;
+            if (!Native.IsWindowVisible(hwnd))
+            {
+                bool cloakKnown = cloakHr == 0;
+                bool knownCloaked = cloakKnown && cloaked != 0;
+                bool hiddenShow = includeHidden && placement.ShowCmd == Native.SwHide;
+                if (!knownCloaked && !hiddenShow && cloakKnown) return false;
+            }
             int width = placement.Normal.Right - placement.Normal.Left;
             int height = placement.Normal.Bottom - placement.Normal.Top;
             if (width < 200 || height < 120) return false;
@@ -702,14 +835,24 @@ namespace BrowseKit.Shell
 
     internal static class Native
     {
+        public const int SwHide = 0;
+        public const int SwShowMaximized = 3;
         public const int SwShow = 5;
         public const int SwRestore = 9;
+        public const int AsfwAny = -1;
+        public static readonly IntPtr HwndTopmost = new IntPtr(-1);
+        public static readonly IntPtr HwndNotopmost = new IntPtr(-2);
+        public const uint SwpNosize = 0x0001;
+        public const uint SwpNomove = 0x0002;
+        public const uint SwpNozorder = 0x0004;
+        public const uint SwpShowwindow = 0x0040;
         public const uint GwOwner = 4;
         public const int WsExToolWindow = 0x00000080;
         public const int DwmwaCloaked = 14;
         public const int WmHotkey = 0x0312;
         public const uint ModAlt = 0x0001;
         public const uint ModControl = 0x0002;
+        public const uint ModShift = 0x0004;
         public const uint ModNorepeat = 0x4000;
         public const uint VkB = 0x42;
         public const byte VkMenu = 0x12;
@@ -771,6 +914,15 @@ namespace BrowseKit.Shell
 
         [DllImport("user32.dll")]
         public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+
+        [DllImport("user32.dll")]
+        public static extern bool IsZoomed(IntPtr hWnd);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        public static extern bool AllowSetForegroundWindow(int dwProcessId);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        public static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int x, int y, int cx, int cy, uint uFlags);
 
         [DllImport("user32.dll")]
         public static extern bool SetForegroundWindow(IntPtr hWnd);

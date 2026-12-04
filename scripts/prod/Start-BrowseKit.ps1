@@ -101,7 +101,7 @@ $ChromeExe = Resolve-BrowseKitChromeExe
 $chromeFreshStart = $false
 if (-not $SkipChrome) {
     if (Test-TcpPort -Port $CdpPort) {
-        Write-Host ('[1/3] Chrome 调试端口 ' + $CdpPort + ' 已开放，跳过启动和窗口前置') -ForegroundColor Yellow
+        Write-Host ('[1/3] Chrome 调试端口 ' + $CdpPort + ' 已开放，跳过启动，继续检查窗口所在桌面') -ForegroundColor Yellow
     } else {
         $chromeFreshStart = $true
         if (-not $ChromeExe) {
@@ -145,11 +145,46 @@ if (-not $SkipChrome) {
     $desk = Join-Path $ScriptDir 'tools\BrowseKit.Desktop.ps1'
     if (Test-Path -LiteralPath $desk) {
         try { . $desk } catch { Write-Warning ('加载桌面隔离组件失败：' + $_.Exception.Message) }
-        if ($chromeFreshStart -and (Get-Command Move-BrowseKitChromeToSecondDesktop -ErrorAction SilentlyContinue)) {
-            try {
-                Move-BrowseKitChromeToSecondDesktop -ProfileDir $ProfileDir -DebugPort $CdpPort | Out-Null
-            } catch {
-                Write-Warning ('送入第 2 虚拟桌面失败：' + $_.Exception.Message + '。可稍后用托盘或 Win+Ctrl+→。')
+        if (Get-Command Move-BrowseKitChromeToSecondDesktop -ErrorAction SilentlyContinue) {
+            $shouldMove = $false
+            if ($chromeFreshStart) {
+                $shouldMove = $true
+            } else {
+                try {
+                    Import-BrowseKitShell | Out-Null
+                    $existingHwnd = [int64](Get-BrowseKitChromeMainWindow -ProfileDir $ProfileDir -DebugPort $CdpPort)
+                    if ($existingHwnd -ne 0) {
+                        $existingIdx = [int][BrowseKit.Shell.VirtualDesktopHost]::GetWindowDesktopIndex($existingHwnd)
+                        if ($existingIdx -eq 0) {
+                            $shouldMove = $true
+                            Write-Host '    专用 Chrome 滞留在第 1 桌面，开始安全搬移' -ForegroundColor Cyan
+                        } elseif ($existingIdx -eq 1) {
+                            Write-Host '    最终落位：第 2 桌面（已在运行，未重复搬移）'
+                        } else {
+                            Write-Host ('    最终落位：虚拟桌面索引 ' + $existingIdx + '（已在运行，未重复搬移）')
+                        }
+                    } else {
+                        Write-Host '    最终落位：未发现可见主窗（调试端口已开放，未搬移）'
+                    }
+                } catch {
+                    Write-Warning ('检查现有窗口所在桌面失败：' + $_.Exception.Message)
+                }
+            }
+            if ($shouldMove) {
+                $moveResult = 'Failed'
+                try {
+                    $moveResult = [string](Move-BrowseKitChromeToSecondDesktop -ProfileDir $ProfileDir -DebugPort $CdpPort)
+                } catch {
+                    $moveResult = 'Failed'
+                    Write-Warning ('送入第 2 虚拟桌面失败：' + $_.Exception.Message + '。可稍后用托盘或 Win+Ctrl+→。')
+                }
+                if ($moveResult -eq 'SecondDesktop') {
+                    Write-Host '    最终落位：第 2 桌面'
+                } elseif ($moveResult -eq 'HiddenFallback') {
+                    Write-Warning '    最终落位：隐藏兜底'
+                } else {
+                    Write-Warning ('    最终落位：失败告警（' + $moveResult + '）')
+                }
             }
         }
         if (Get-Command Start-BrowseKitTray -ErrorAction SilentlyContinue) {

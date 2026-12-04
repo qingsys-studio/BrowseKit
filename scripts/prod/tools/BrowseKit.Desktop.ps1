@@ -80,6 +80,35 @@ function Test-BrowseKitDedicatedCommandLine {
     return $true
 }
 
+function Get-BrowseKitFindMainMethod {
+    param([int]$ParameterCount)
+    Import-BrowseKitShell | Out-Null
+    $found = $null
+    foreach ($method in [BrowseKit.Shell.ChromeWindows].GetMethods()) {
+        if ($method.Name -ne 'FindMainWindow') { continue }
+        if ($method.GetParameters().Count -eq $ParameterCount) { $found = $method; break }
+    }
+    if (-not $found) { throw ('找不到 FindMainWindow 重载，参数个数 ' + $ParameterCount) }
+    return $found
+}
+
+function Invoke-BrowseKitFindMainWindow {
+    param(
+        [int[]]$ProcessIds,
+        [bool]$IncludeHidden = $false
+    )
+    if ($null -eq $ProcessIds -or $ProcessIds.Count -eq 0) {
+        Write-Output -NoEnumerate ([int64]0)
+        return
+    }
+    $method = Get-BrowseKitFindMainMethod -ParameterCount 2
+    $boxed = New-Object object[] 2
+    $boxed[0] = [int[]]$ProcessIds
+    $boxed[1] = [bool]$IncludeHidden
+    $raw = $method.Invoke($null, $boxed)
+    Write-Output -NoEnumerate ([int64]$raw)
+}
+
 function Get-BrowseKitChromeProcessIds {
     param(
         [Parameter(Mandatory = $true)][string]$ProfileDir,
@@ -92,6 +121,13 @@ function Get-BrowseKitChromeProcessIds {
         if ($cmd -match '(?i)(^|\s)--type=') { continue }
         if (Test-BrowseKitDedicatedCommandLine -CommandLine $cmd -ProfileDir $ProfileDir -DebugPort $DebugPort) {
             $roots.Add([int]$proc.ProcessId)
+        }
+    }
+    if ($roots.Count -gt 0) {
+        $rootHwnd = [int64](Invoke-BrowseKitFindMainWindow -ProcessIds ([int[]]$roots.ToArray()) -IncludeHidden $true)
+        if ($rootHwnd -ne 0) {
+            Write-Output -NoEnumerate $roots
+            return
         }
     }
     $ids = New-Object System.Collections.Generic.List[int]
@@ -126,11 +162,7 @@ function Get-BrowseKitChromeMainWindow {
         Write-Output -NoEnumerate ([int64]0)
         return
     }
-    $arr = [int[]]$ids.ToArray()
-    $args = New-Object object[] 1
-    $args[0] = $arr
-    $method = [BrowseKit.Shell.ChromeWindows].GetMethod('FindMainWindow')
-    $hwnd = $method.Invoke($null, $args)
+    $hwnd = [int64](Invoke-BrowseKitFindMainWindow -ProcessIds ([int[]]@($ids)) -IncludeHidden $false)
     Write-Output -NoEnumerate ([int64]$hwnd)
 }
 
@@ -158,19 +190,34 @@ function Move-BrowseKitChromeToSecondDesktop {
     $hwnd = [int64](Wait-BrowseKitChromeWindow -ProfileDir $ProfileDir -DebugPort $DebugPort -TimeoutSec 20)
     if ($hwnd -eq 0) {
         Write-Warning '未找到专用 Chrome 主窗口，跳过送入第 2 桌面。'
-        return $false
+        return 'NotFound'
     }
-    $before = [BrowseKit.Shell.VirtualDesktopHost]::GetCount()
-    $currentBefore = [BrowseKit.Shell.VirtualDesktopHost]::GetCurrentIndex()
-    $count = [BrowseKit.Shell.VirtualDesktopHost]::EnsureDesktopCount(2)
-    $currentAfter = [BrowseKit.Shell.VirtualDesktopHost]::GetCurrentIndex()
-    if ($currentAfter -ne $currentBefore) {
-        [BrowseKit.Shell.VirtualDesktopHost]::SwitchToIndex($currentBefore)
+    try {
+        $before = [BrowseKit.Shell.VirtualDesktopHost]::GetCount()
+        $currentBefore = [BrowseKit.Shell.VirtualDesktopHost]::GetCurrentIndex()
+        $count = [BrowseKit.Shell.VirtualDesktopHost]::EnsureDesktopCount(2)
+        $currentAfter = [BrowseKit.Shell.VirtualDesktopHost]::GetCurrentIndex()
+        if ($currentAfter -ne $currentBefore) {
+            [BrowseKit.Shell.VirtualDesktopHost]::SwitchToIndex($currentBefore)
+        }
+        [BrowseKit.Shell.VirtualDesktopHost]::MoveWindowToDesktop($hwnd, 1)
+        $idx = [BrowseKit.Shell.VirtualDesktopHost]::GetWindowDesktopIndex($hwnd)
+        if ($idx -eq 1) {
+            Write-Host ('    专用 Chrome 已送入虚拟桌面索引 ' + $idx + '（桌面数 ' + $count + '，原先 ' + $before + '）')
+            return 'SecondDesktop'
+        }
+        Write-Warning ('二次校验确认窗口仍不在索引 1（实际索引 ' + $idx + '），启用隐藏兜底。')
+    } catch {
+        Write-Warning ('虚拟桌面 COM 搬移失败：' + $_.Exception.Message + '。启用隐藏兜底。')
     }
-    [BrowseKit.Shell.VirtualDesktopHost]::MoveWindowToDesktop($hwnd, 1)
-    $idx = [BrowseKit.Shell.VirtualDesktopHost]::GetWindowDesktopIndex($hwnd)
-    Write-Host ('    专用 Chrome 已送入虚拟桌面索引 ' + $idx + '（桌面数 ' + $count + '，原先 ' + $before + '）')
-    return ($idx -eq 1)
+    try {
+        [BrowseKit.Shell.WindowActivator]::HideFallback([IntPtr]$hwnd)
+        Write-Warning '降级日志：专用 Chrome 已隐藏，避免裸露滞留在第 1 桌面。'
+        return 'HiddenFallback'
+    } catch {
+        Write-Warning ('隐藏兜底失败：' + $_.Exception.Message)
+        return 'Failed'
+    }
 }
 
 function Start-BrowseKitTray {

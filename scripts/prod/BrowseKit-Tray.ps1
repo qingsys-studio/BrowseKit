@@ -48,6 +48,10 @@ $script:ProfileNorm = [System.IO.Path]::GetFullPath($ProfileDir).TrimEnd('\')
 $script:ConsoleUrl = $ConsoleUrl
 $script:StatusFile = $StatusFile
 $script:HotkeyState = 'PENDING'
+$script:HotkeyBinding = ''
+$script:HotkeyErrorCode = 0
+$script:HotkeyLabel = 'Ctrl+Alt+B'
+$script:CachedPids = @()
 $script:ComState = 'PENDING'
 $script:TipText = 'BrowseKit 浏览器'
 $script:LastAction = ''
@@ -79,6 +83,8 @@ function Write-TrayStatus {
     $lines = @(
         ('PID=' + $PID),
         ('HOTKEY=' + $script:HotkeyState),
+        ('HOTKEY_BINDING=' + $script:HotkeyBinding),
+        ('HOTKEY_ERROR=' + $script:HotkeyErrorCode),
         ('COM=' + $script:ComState),
         ('TIP=' + $script:TipText),
         ('ACTION=' + $script:LastAction),
@@ -101,50 +107,87 @@ function Show-BrowseKitBalloon {
     $script:ni.ShowBalloonTip(6000)
 }
 
+function Set-BrowseKitTrayTipText {
+    param([string]$Text)
+    if (-not $Text) { $Text = 'BrowseKit 浏览器' }
+    if ($Text.Length -gt 63) { $Text = $Text.Substring(0, 63) }
+    $script:TipText = $Text
+    if ($script:ni) { $script:ni.Text = $Text }
+}
+
 function Update-BrowseKitTrayTip {
     if ($script:closing -or -not $script:ni) { return }
+    $ids = @(Get-BrowseKitChromeProcessIds -ProfileDir $script:ProfileNorm -DebugPort 8933)
+    $script:CachedPids = @($ids)
     $hwnd = [int64]0
-    try { $hwnd = [int64](Get-BrowseKitChromeMainWindow -ProfileDir $script:ProfileNorm) } catch { $hwnd = [int64]0 }
+    try { $hwnd = [int64](Invoke-BrowseKitFindMainWindow -ProcessIds ([int[]]$ids) -IncludeHidden $true) } catch { $hwnd = [int64]0 }
     $script:LastHwnd = $hwnd
     if ($hwnd -eq 0) {
-        $script:TipText = 'BrowseKit 浏览器：未找到专用窗口'
-    } else {
-        try {
-            $on = [BrowseKit.Shell.VirtualDesktopHost]::IsWindowOnCurrentDesktop($hwnd)
-            $script:ComState = 'OK'
-            if ($on) {
-                $script:TipText = 'BrowseKit 浏览器：已在当前桌面（点击或 Ctrl+Alt+B 送回）'
-            } else {
-                $idx = [int][BrowseKit.Shell.VirtualDesktopHost]::GetWindowDesktopIndex($hwnd)
-                $n = $idx + 1
-                if ($n -lt 1) { $n = 2 }
-                $script:TipText = 'BrowseKit 浏览器：后台第 ' + $n + ' 桌面（点击或 Ctrl+Alt+B 召回）'
-            }
-        } catch {
-            $script:ComState = 'FAIL'
-            $script:TipText = 'BrowseKit：虚拟桌面不可用，请用 Win+Ctrl+→'
-        }
+        Set-BrowseKitTrayTipText 'BrowseKit 浏览器：未找到专用窗口'
+        return
     }
-    if ($script:TipText.Length -gt 63) { $script:TipText = $script:TipText.Substring(0, 63) }
-    $script:ni.Text = $script:TipText
+    try {
+        if ([BrowseKit.Shell.WindowActivator]::IsWindowHidden([IntPtr]$hwnd)) {
+            $script:ComState = 'OK'
+            Set-BrowseKitTrayTipText ('BrowseKit 浏览器：已隐藏（点击或 ' + $script:HotkeyLabel + ' 召回）')
+            return
+        }
+        $on = [BrowseKit.Shell.VirtualDesktopHost]::IsWindowOnCurrentDesktop($hwnd)
+        $script:ComState = 'OK'
+        if ($on) {
+            Set-BrowseKitTrayTipText ('BrowseKit 浏览器：已在当前桌面（点击或 ' + $script:HotkeyLabel + ' 送回）')
+        } else {
+            $idx = [int][BrowseKit.Shell.VirtualDesktopHost]::GetWindowDesktopIndex($hwnd)
+            $n = $idx + 1
+            if ($n -lt 1) { $n = 2 }
+            Set-BrowseKitTrayTipText ('BrowseKit 浏览器：后台第 ' + $n + ' 桌面（点击或 ' + $script:HotkeyLabel + ' 召回）')
+        }
+    } catch {
+        $script:ComState = 'FAIL'
+        Set-BrowseKitTrayTipText 'BrowseKit：虚拟桌面不可用，请用 Win+Ctrl+→'
+    }
+}
+
+function Update-BrowseKitCachedProcessTip {
+    if ($script:closing -or -not $script:ni) { return }
+    $alive = New-Object System.Collections.Generic.List[int]
+    foreach ($cachedId in @($script:CachedPids)) {
+        $procId = 0
+        if (-not [int]::TryParse([string]$cachedId, [ref]$procId)) { continue }
+        if ($procId -le 0) { continue }
+        if (Get-Process -Id $procId -ErrorAction SilentlyContinue) { $alive.Add($procId) }
+    }
+    $script:CachedPids = @($alive.ToArray())
+    if ($alive.Count -eq 0) {
+        $script:LastHwnd = 0
+        Set-BrowseKitTrayTipText 'BrowseKit 浏览器：未找到专用窗口'
+    }
 }
 
 function Invoke-BrowseKitToggle {
     if ($script:busy -or $script:closing) { return }
     $script:busy = $true
     try {
-        $hwnd = [int64](Get-BrowseKitChromeMainWindow -ProfileDir $script:ProfileNorm -DebugPort 8933)
+        $ids = @(Get-BrowseKitChromeProcessIds -ProfileDir $script:ProfileNorm -DebugPort 8933)
+        $script:CachedPids = @($ids)
+        $hwnd = [int64](Invoke-BrowseKitFindMainWindow -ProcessIds ([int[]]$ids) -IncludeHidden $true)
         $script:LastHwnd = $hwnd
         if ($hwnd -eq 0) {
+            Set-BrowseKitTrayTipText 'BrowseKit 浏览器：未找到专用窗口'
             Show-BrowseKitBalloon -Title 'BrowseKit' -Message '未找到专用 Chrome 窗口。请先启动 BrowseKit。日常办公 Chrome 不会被操作。'
-            Update-BrowseKitTrayTip
             return
         }
         $ownerPid = [uint32]0
         [void][BrowseKitConsoleHide]::GetWindowThreadProcessId(([IntPtr]$hwnd), [ref]$ownerPid)
-        $allowed = @(Get-BrowseKitChromeProcessIds -ProfileDir $script:ProfileNorm -DebugPort 8933)
-        if ($allowed -notcontains [int]$ownerPid) {
+        if ($ids -notcontains [int]$ownerPid) {
             Show-BrowseKitBalloon -Title 'BrowseKit' -Message '窗口不属于专用 Chrome，已放弃操作。日常浏览器不会被切换或关闭。'
+            return
+        }
+        if ([BrowseKit.Shell.WindowActivator]::IsWindowHidden([IntPtr]$hwnd)) {
+            $script:LastForeground = [BrowseKit.Shell.WindowActivator]::RestoreAndForeground($hwnd)
+            $script:LastAction = 'recall'
+            $script:ComState = 'OK'
+            Set-BrowseKitTrayTipText ('BrowseKit 浏览器：已在当前桌面（点击或 ' + $script:HotkeyLabel + ' 送回）')
             return
         }
         $on = $false
@@ -153,8 +196,8 @@ function Invoke-BrowseKitToggle {
             $script:ComState = 'OK'
         } catch {
             $script:ComState = 'FAIL'
+            Set-BrowseKitTrayTipText 'BrowseKit：虚拟桌面不可用，请用 Win+Ctrl+→'
             Show-BrowseKitBalloon -Title 'BrowseKit 虚拟桌面不可用' -Message (([string]$_.Exception.Message) + ' 请用 Win+Ctrl+→ 手动切换。托盘单击仍可重试。')
-            Update-BrowseKitTrayTip
             return
         }
         if (-not $on) {
@@ -162,13 +205,25 @@ function Invoke-BrowseKitToggle {
             [BrowseKit.Shell.VirtualDesktopHost]::MoveWindowToDesktop($hwnd, $current)
             $script:LastForeground = [BrowseKit.Shell.WindowActivator]::RestoreAndForeground($hwnd)
             $script:LastAction = 'recall'
+            Set-BrowseKitTrayTipText ('BrowseKit 浏览器：已在当前桌面（点击或 ' + $script:HotkeyLabel + ' 送回）')
         } else {
-            [void][BrowseKit.Shell.VirtualDesktopHost]::EnsureDesktopCount(2)
-            [BrowseKit.Shell.VirtualDesktopHost]::MoveWindowToDesktop($hwnd, 1)
-            $script:LastForeground = $false
-            $script:LastAction = 'send'
+            try {
+                [void][BrowseKit.Shell.VirtualDesktopHost]::EnsureDesktopCount(2)
+                [BrowseKit.Shell.VirtualDesktopHost]::MoveWindowToDesktop($hwnd, 1)
+                $sentIdx = [int][BrowseKit.Shell.VirtualDesktopHost]::GetWindowDesktopIndex($hwnd)
+                if ($sentIdx -ne 1) { throw ('窗口仍不在索引 1（实际索引 ' + $sentIdx + '）') }
+                $script:LastForeground = $false
+                $script:LastAction = 'send'
+                Set-BrowseKitTrayTipText ('BrowseKit 浏览器：后台第 2 桌面（点击或 ' + $script:HotkeyLabel + ' 召回）')
+            } catch {
+                $script:ComState = 'FAIL'
+                [BrowseKit.Shell.WindowActivator]::HideFallback([IntPtr]$hwnd)
+                $script:LastForeground = $false
+                $script:LastAction = 'hide'
+                Set-BrowseKitTrayTipText ('BrowseKit 浏览器：已隐藏（点击或 ' + $script:HotkeyLabel + ' 召回）')
+                Show-BrowseKitBalloon -Title 'BrowseKit 已隐藏兜底' -Message (([string]$_.Exception.Message) + ' 窗口已隐藏，点击托盘或热键可召回。')
+            }
         }
-        Update-BrowseKitTrayTip
     } catch {
         $script:ComState = 'FAIL'
         Show-BrowseKitBalloon -Title 'BrowseKit 切换失败' -Message (([string]$_.Exception.Message) + ' 可改用 Win+Ctrl+→ 手动切换。托盘单击仍可重试。')
@@ -183,9 +238,8 @@ function Test-BrowseKitTrayTick {
     try {
         if ($script:shutdownEvent.WaitOne(0)) { Close-BrowseKitTray; return }
     } catch { }
-    $script:tick++
-    if (($script:tick % 5) -eq 0 -and -not $script:busy) {
-        try { Update-BrowseKitTrayTip } catch { }
+    if (-not $script:busy) {
+        try { Update-BrowseKitCachedProcessTip } catch { }
     }
 }
 
@@ -257,12 +311,21 @@ try {
     $script:form = New-Object BrowseKit.Shell.HotkeyForm
     $null = $script:form.Handle
     $script:form.add_HotkeyPressed({ try { & $global:BkTrayToggle } catch { } })
-    $hotkeyError = [BrowseKit.Shell.HotkeyNative]::TryRegisterCtrlAltB($script:form.Handle)
-    if ($hotkeyError) {
-        $script:HotkeyState = 'FAIL'
-        Show-BrowseKitBalloon -Title 'BrowseKit 热键未注册' -Message ($hotkeyError + '。请改用托盘图标单击，或用 Win+Ctrl+→ 手动切换。')
-    } else {
+    $binding = [string]''
+    $hotkeyErrorCode = [int]0
+    $hotkeyReady = [BrowseKit.Shell.HotkeyNative]::TryRegisterToggleHotkey($script:form.Handle, [ref]$binding, [ref]$hotkeyErrorCode)
+    $script:HotkeyBinding = [string]$binding
+    $script:HotkeyErrorCode = [int]$hotkeyErrorCode
+    if ($script:HotkeyBinding) { $script:HotkeyLabel = $script:HotkeyBinding }
+    if ($hotkeyReady) {
         $script:HotkeyState = 'OK'
+        if ($script:HotkeyBinding -eq 'Ctrl+Shift+Alt+B') {
+            $miToggle.Text = '召回 / 送回专用浏览器 (Ctrl+Shift+Alt+B)'
+            Show-BrowseKitBalloon -Title 'BrowseKit 热键已改用备用' -Message 'Ctrl+Alt+B 已被占用（Win32 1409），已改用 Ctrl+Shift+Alt+B。'
+        }
+    } else {
+        $script:HotkeyState = 'FAIL'
+        Show-BrowseKitBalloon -Title 'BrowseKit 热键未注册' -Message ('热键注册失败（Win32 ' + $script:HotkeyErrorCode + '）。请改用托盘图标单击，或用 Win+Ctrl+→ 手动切换。')
     }
 
     try {
@@ -274,9 +337,8 @@ try {
     }
     Update-BrowseKitTrayTip
 
-    $script:tick = 0
     $script:timer = New-Object System.Windows.Forms.Timer
-    $script:timer.Interval = 400
+    $script:timer.Interval = 10000
     $global:BkTrayTick = ${function:Test-BrowseKitTrayTick}
     $script:timer.add_Tick({ try { & $global:BkTrayTick } catch { } })
     $script:timer.Start()
