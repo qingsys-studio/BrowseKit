@@ -15,11 +15,15 @@
 
 .PARAMETER WaitSeconds
     等待 Open WebUI 就绪的最长秒数，默认 150。
+
+.PARAMETER NoTray
+    跳过独立托盘。由桌面壳接管托盘与热键。
 #>
 [CmdletBinding()]
 param(
     [switch]$SkipChrome,
-    [int]$WaitSeconds = 150
+    [int]$WaitSeconds = 150,
+    [switch]$NoTray
 )
 
 $ErrorActionPreference = 'Stop'
@@ -187,7 +191,9 @@ if (-not $SkipChrome) {
                 }
             }
         }
-        if (Get-Command Start-BrowseKitTray -ErrorAction SilentlyContinue) {
+        if ($NoTray) {
+            Write-Host '    由桌面壳接管托盘与热键，跳过独立托盘启动'
+        } elseif (Get-Command Start-BrowseKitTray -ErrorAction SilentlyContinue) {
             try {
                 Start-BrowseKitTray -ScriptRoot $ScriptDir -ProfileDir $ProfileDir
             } catch {

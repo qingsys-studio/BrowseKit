@@ -113,6 +113,10 @@ try {
         Copy-Tree (Join-Path $ReleaseRoot $name) (Join-Path $target $name)
     }
     Copy-Tree (Join-Path $ReleaseRoot 'scripts') (Join-Path $target 'scripts')
+    $appSource = Join-Path $ReleaseRoot 'app'
+    if (Test-Path -LiteralPath $appSource) {
+        Copy-Tree $appSource (Join-Path $target 'app')
+    }
     foreach ($name in @('03_发布Prod.bat', 'publish-prod.ps1', 'confirm-yn.ps1')) {
         $extra = Join-Path $target "scripts\$name"
         if (Test-Path -LiteralPath $extra) { Remove-Item -LiteralPath $extra -Force }
@@ -176,5 +180,10 @@ if ($LASTEXITCODE -ne 0) {
     Fail '新版本启动失败。数据目录未替换。'
 }
 
-Say "发布完成。当前版本 $version 。data\chrome-profile 与 data\workspace 仍在原路径。"
+$appExe = Join-Path $target 'app\BrowseKit.App.exe'
+if (Test-Path -LiteralPath $appExe) {
+    Say "发布完成。当前版本 $version 。桌面入口：$appExe 。data\chrome-profile 与 data\workspace 仍在原路径。"
+} else {
+    Say "发布完成。当前版本 $version 。data\chrome-profile 与 data\workspace 仍在原路径。"
+}
 exit 0

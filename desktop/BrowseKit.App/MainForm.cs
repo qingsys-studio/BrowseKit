@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Text;
 using BrowseKit.App.Services;
 using BrowseKit.Shell;
 using Microsoft.Web.WebView2.Core;
@@ -35,6 +36,9 @@ internal sealed class MainForm : Form
     private readonly Button _refreshButton;
     private readonly Button _dockButton;
     private readonly Button _tasksButton;
+    private readonly Button _startButton;
+    private readonly Button _stopButton;
+    private readonly Button _logButton;
     private readonly Button _minimizeButton;
     private readonly Button _maximizeButton;
     private readonly Button _closeButton;
@@ -55,6 +59,8 @@ internal sealed class MainForm : Form
     private bool _showingBootstrap;
     private bool _autoNavigatedToWebUi;
     private bool _exitRequested;
+    private readonly SidecarManager _sidecar = new();
+    private LogWindow? _logWindow;
 
     public MainForm()
     {
@@ -62,7 +68,7 @@ internal sealed class MainForm : Form
         FormBorderStyle = FormBorderStyle.None;
         StartPosition = FormStartPosition.CenterScreen;
         ClientSize = new Size(1280, 820);
-        MinimumSize = new Size(1024, 640);
+        MinimumSize = new Size(1280, 640);
         AutoScaleMode = AutoScaleMode.Dpi;
         BackColor = Color.FromArgb(18, 18, 18);
         Font = new Font("Segoe UI", 9F, FontStyle.Regular, GraphicsUnit.Point);
@@ -104,6 +110,12 @@ internal sealed class MainForm : Form
         _dockButton.Click += (_, _) => _ = ToggleBrowserDockAsync();
         _tasksButton = CreateCaptionButton("任务目录", 88);
         _tasksButton.Click += (_, _) => OpenTasksDirectory();
+        _startButton = CreateCaptionButton("启动服务", 88);
+        _startButton.Click += (_, _) => _ = StartServicesAsync();
+        _stopButton = CreateCaptionButton("停止服务", 88);
+        _stopButton.Click += (_, _) => _ = StopServicesAsync();
+        _logButton = CreateCaptionButton("查看运行日志", 120);
+        _logButton.Click += (_, _) => ShowRunLog();
         _minimizeButton = CreateCaptionButton("—", 46);
         _minimizeButton.Click += (_, _) => WindowState = FormWindowState.Minimized;
         _maximizeButton = CreateCaptionButton("□", 46);
@@ -118,6 +130,9 @@ internal sealed class MainForm : Form
         _titleBar.Controls.Add(_refreshButton);
         _titleBar.Controls.Add(_dockButton);
         _titleBar.Controls.Add(_tasksButton);
+        _titleBar.Controls.Add(_startButton);
+        _titleBar.Controls.Add(_stopButton);
+        _titleBar.Controls.Add(_logButton);
         _titleBar.Controls.Add(_minimizeButton);
         _titleBar.Controls.Add(_maximizeButton);
         _titleBar.Controls.Add(_closeButton);
@@ -150,6 +165,8 @@ internal sealed class MainForm : Form
                 ShowFromTray();
             }
         };
+        _sidecar.LineReceived += OnSidecarLine;
+        _sidecar.BusyChanged += OnSidecarBusy;
     }
 
     protected override void OnHandleCreated(EventArgs e)
@@ -166,6 +183,7 @@ internal sealed class MainForm : Form
         _health.Updated += OnHealthUpdated;
         _health.Start();
         _ = InitializeWebViewAsync();
+        _ = AutoStartIfRequestedAsync();
     }
 
     protected override void OnFormClosing(FormClosingEventArgs e)
@@ -195,6 +213,8 @@ internal sealed class MainForm : Form
             _health = null;
         }
 
+        _sidecar.LineReceived -= OnSidecarLine;
+        _sidecar.BusyChanged -= OnSidecarBusy;
         _tray.Visible = false;
         _tray.Dispose();
         _trayMenu.Dispose();
@@ -407,6 +427,7 @@ internal sealed class MainForm : Form
                 if (_showingBootstrap)
                 {
                     _ = PushBootstrapStatusAsync(_latest);
+                    _ = PushBootstrapHistoryAsync();
                 }
             };
             _showingBootstrap = true;
@@ -534,6 +555,18 @@ internal sealed class MainForm : Form
         {
             _ = RefreshConnectionAsync();
         }
+        else if (message == "start")
+        {
+            _ = StartServicesAsync();
+        }
+        else if (message == "stop")
+        {
+            _ = StopServicesAsync();
+        }
+        else if (message == "logs")
+        {
+            ShowRunLog();
+        }
     }
 
     private void OpenTasksDirectory()
@@ -653,13 +686,226 @@ internal sealed class MainForm : Form
         BeginInvoke(Close);
     }
 
+    private Task StartServicesAsync()
+    {
+        _statusLabel.Text = "正在启动服务…";
+        return _sidecar.StartAsync();
+    }
+
+    private async Task StopServicesAsync()
+    {
+        _statusLabel.Text = "正在停止服务…";
+        bool stopped = await _sidecar.StopAsync();
+        if (!stopped && !_sidecar.IsBusy)
+        {
+            _statusLabel.Text = "停止未完成，服务状态见运行日志";
+        }
+    }
+
+    private async Task StopServicesAndExitAsync()
+    {
+        _statusLabel.Text = "正在停止服务并退出…";
+        bool stopped = await _sidecar.StopAsync();
+        if (!stopped)
+        {
+            _statusLabel.Text = "停止未完成，桌面壳保持运行";
+            ShowFromTray();
+            ShowRunLog();
+            return;
+        }
+
+        ExitShell();
+    }
+
+    private async Task AutoStartIfRequestedAsync()
+    {
+        if (!AutoStartRequested())
+        {
+            return;
+        }
+
+        if (_sidecar.Mode != SidecarMode.Prod)
+        {
+            const string message = "开发模式只探活，不自动拉起服务";
+            _statusLabel.Text = message;
+            _sidecar.AppendNote(message);
+            return;
+        }
+
+        ServiceHealthSnapshot snapshot = await ServiceHealthMonitor.ProbeAsync(CancellationToken.None);
+        if (snapshot.WebUiOnline)
+        {
+            string message = "服务已在线，跳过自动拉起";
+            _statusLabel.Text = message;
+            _sidecar.AppendNote(message);
+            return;
+        }
+
+        await StartServicesAsync();
+    }
+
+    private static bool AutoStartRequested()
+    {
+        foreach (string arg in Environment.GetCommandLineArgs())
+        {
+            if (string.Equals(arg, "--auto-start", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        string? flag = Environment.GetEnvironmentVariable("BROWSEKIT_AUTO_START");
+        return flag is "1" or "true" or "yes";
+    }
+
+    private void ShowRunLog()
+    {
+        if (_logWindow == null || _logWindow.IsDisposed)
+        {
+            _logWindow = new LogWindow(_sidecar);
+            _logWindow.Show(this);
+            return;
+        }
+
+        if (!_logWindow.Visible)
+        {
+            _logWindow.Show(this);
+        }
+
+        _logWindow.Activate();
+    }
+
+    private void OnSidecarLine(object? sender, string line)
+    {
+        if (IsDisposed)
+        {
+            return;
+        }
+
+        if (InvokeRequired)
+        {
+            BeginInvoke(() => OnSidecarLine(sender, line));
+            return;
+        }
+
+        _statusLabel.Text = line.Length > 120 ? line.Substring(0, 120) : line;
+        _ = PushBootstrapLogAsync(line);
+    }
+
+    private void OnSidecarBusy(object? sender, EventArgs e)
+    {
+        if (IsDisposed)
+        {
+            return;
+        }
+
+        if (InvokeRequired)
+        {
+            BeginInvoke(() => OnSidecarBusy(sender, e));
+            return;
+        }
+
+        bool busy = _sidecar.IsBusy;
+        _startButton.Enabled = !busy;
+        _stopButton.Enabled = !busy;
+    }
+
+    private async Task PushBootstrapLogAsync(string line)
+    {
+        if (!_showingBootstrap || _webView.CoreWebView2 == null)
+        {
+            return;
+        }
+
+        try
+        {
+            await _webView.CoreWebView2.ExecuteScriptAsync("appendLog(" + JsString(line) + ");");
+        }
+        catch (Exception)
+        {
+        }
+    }
+
+    private async Task PushBootstrapHistoryAsync()
+    {
+        if (!_showingBootstrap || _webView.CoreWebView2 == null)
+        {
+            return;
+        }
+
+        string[] lines = _sidecar.SnapshotLines();
+        if (lines.Length == 0)
+        {
+            return;
+        }
+
+        var script = new StringBuilder("if (window.clearLog) clearLog();");
+        foreach (string line in lines)
+        {
+            script.Append("appendLog(").Append(JsString(line)).Append(");");
+        }
+
+        try
+        {
+            await _webView.CoreWebView2.ExecuteScriptAsync(script.ToString());
+        }
+        catch (Exception)
+        {
+        }
+    }
+
+    private static string JsString(string value)
+    {
+        var builder = new StringBuilder(value.Length + 2);
+        builder.Append('"');
+        foreach (char c in value)
+        {
+            switch (c)
+            {
+                case '\\':
+                    builder.Append("\\\\");
+                    break;
+                case '"':
+                    builder.Append("\\\"");
+                    break;
+                case '\r':
+                    break;
+                case '\n':
+                    builder.Append("\\n");
+                    break;
+                default:
+                    if (c < 32)
+                    {
+                        builder.Append("\\u").Append(((int)c).ToString("x4"));
+                    }
+                    else
+                    {
+                        builder.Append(c);
+                    }
+
+                    break;
+            }
+        }
+
+        builder.Append('"');
+        return builder.ToString();
+    }
+
     private ContextMenuStrip BuildTrayMenu()
     {
         var menu = new ContextMenuStrip();
         menu.Items.Add("显示控制台", null, (_, _) => ShowFromTray());
+        menu.Items.Add("启动服务", null, (_, _) => _ = StartServicesAsync());
+        menu.Items.Add("停止服务", null, (_, _) => _ = StopServicesAsync());
+        menu.Items.Add("查看运行日志", null, (_, _) =>
+        {
+            ShowFromTray();
+            ShowRunLog();
+        });
         menu.Items.Add("展开/收起浏览器", null, (_, _) => _ = ToggleBrowserDockAsync());
         menu.Items.Add("打开任务目录", null, (_, _) => OpenTasksDirectory());
         menu.Items.Add(new ToolStripSeparator());
+        menu.Items.Add("停止服务并退出", null, (_, _) => _ = StopServicesAndExitAsync());
         menu.Items.Add("退出桌面壳", null, (_, _) => ExitShell());
         return menu;
     }
@@ -767,6 +1013,12 @@ internal sealed class MainForm : Form
             return Path.GetFullPath(configured.Trim());
         }
 
+        string? prodData = SidecarManager.ProdWebViewDataDirectory;
+        if (!string.IsNullOrWhiteSpace(prodData))
+        {
+            return prodData;
+        }
+
         string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
         return Path.Combine(localAppData, "BrowseKit", "app-shell-webview");
     }
@@ -783,29 +1035,37 @@ internal sealed class MainForm : Form
           <meta charset="utf-8" />
           <title>BrowseKit</title>
           <style>
-            html, body { margin: 0; height: 100%; background: #121212; color: #f2f2f2; }
-            body { display: flex; align-items: center; justify-content: center; font-family: "Segoe UI", sans-serif; }
-            main { width: min(520px, calc(100% - 48px)); }
+            html, body { margin: 0; min-height: 100%; background: #121212; color: #f2f2f2; }
+            body { font-family: "Segoe UI", sans-serif; }
+            main { width: min(640px, calc(100% - 48px)); margin: 32px auto; }
             h1 { margin: 0 0 8px; font-size: 28px; font-weight: 600; }
             p { margin: 0 0 16px; color: #bdbdbd; }
             ul { list-style: none; padding: 0; margin: 0 0 20px; }
             li { display: flex; justify-content: space-between; padding: 10px 0; border-bottom: 1px solid #2a2a2a; }
             .state.on { color: #34c759; }
             .state.off, .state.pending { color: #8a8a8a; }
+            .actions { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 16px; }
             button { background: #1f6feb; color: white; border: 0; border-radius: 6px; padding: 8px 14px; font: inherit; cursor: pointer; }
+            #log { margin: 0; max-height: 220px; overflow: auto; background: #1b1b1b; color: #d0d0d0; padding: 12px; border-radius: 6px; white-space: pre-wrap; font-family: Consolas, monospace; font-size: 12px; }
           </style>
         </head>
         <body>
           <main>
             <h1>BrowseKit 桌面壳</h1>
-            <p>引导页显示四项服务探测结果。WebUI 上线后会自动打开控制台。</p>
+            <p>引导页显示四项服务探测结果，并滚动最近的启动日志。WebUI 上线后会自动打开控制台。</p>
             <ul>
               <li id="webui"><span>WebUI <span class="port"></span></span><span class="state pending">检测中</span></li>
               <li id="mcp"><span>MCP <span class="port"></span></span><span class="state pending">检测中</span></li>
               <li id="mcpo"><span>MCPO <span class="port"></span></span><span class="state pending">检测中</span></li>
               <li id="chrome"><span>Chrome <span class="port"></span></span><span class="state pending">检测中</span></li>
             </ul>
-            <button id="refresh" type="button">刷新连接</button>
+            <div class="actions">
+              <button id="start" type="button">启动服务</button>
+              <button id="stop" type="button">停止服务</button>
+              <button id="logs" type="button">查看运行日志</button>
+              <button id="refresh" type="button">刷新连接</button>
+            </div>
+            <pre id="log"></pre>
           </main>
           <script>
             function setService(id, online, port) {
@@ -818,9 +1078,23 @@ internal sealed class MainForm : Form
               state.textContent = online ? '在线' : '离线';
               state.className = 'state ' + (online ? 'on' : 'off');
             }
-            document.getElementById('refresh').addEventListener('click', function () {
-              if (window.chrome && window.chrome.webview) window.chrome.webview.postMessage('refresh');
-            });
+            function clearLog() {
+              const el = document.getElementById('log');
+              if (el) el.textContent = '';
+            }
+            function appendLog(line) {
+              const el = document.getElementById('log');
+              if (!el) return;
+              el.textContent += line + '\n';
+              el.scrollTop = el.scrollHeight;
+            }
+            function post(name) {
+              if (window.chrome && window.chrome.webview) window.chrome.webview.postMessage(name);
+            }
+            document.getElementById('refresh').addEventListener('click', function () { post('refresh'); });
+            document.getElementById('start').addEventListener('click', function () { post('start'); });
+            document.getElementById('stop').addEventListener('click', function () { post('stop'); });
+            document.getElementById('logs').addEventListener('click', function () { post('logs'); });
           </script>
         </body>
         </html>

@@ -2,13 +2,13 @@ namespace BrowseKit.App.Services;
 
 internal static class EndpointPorts
 {
-    public static int WebUi => Read("BROWSEKIT_WEBUI_PORT", 3000);
+    public static int WebUi => Read("BROWSEKIT_WEBUI_PORT", 3000, 3010);
 
-    public static int Mcp => Read("BROWSEKIT_MCP_PORT", 8931);
+    public static int Mcp => Read("BROWSEKIT_MCP_PORT", 8931, 8941);
 
-    public static int Mcpo => Read("BROWSEKIT_MCPO_PORT", 8932);
+    public static int Mcpo => Read("BROWSEKIT_MCPO_PORT", 8932, 8942);
 
-    public static int Chrome => Read("BROWSEKIT_CDP_PORT", 8933);
+    public static int Chrome => Read("BROWSEKIT_CDP_PORT", 8933, 8943);
 
     public static string? ChromeProfileDir
     {
@@ -24,7 +24,7 @@ internal static class EndpointPorts
         }
     }
 
-    private static int Read(string name, int fallback)
+    private static int Read(string name, int prodFallback, int devFallback)
     {
         string? raw = Environment.GetEnvironmentVariable(name);
         if (int.TryParse(raw, out int port) && port > 0 && port <= 65535)
@@ -32,6 +32,6 @@ internal static class EndpointPorts
             return port;
         }
 
-        return fallback;
+        return SidecarManager.SharedMode == SidecarMode.Dev ? devFallback : prodFallback;
     }
 }

@@ -122,6 +122,24 @@ try {
     if ($LASTEXITCODE -ge 8) { throw 'robocopy node_modules failed' }
 
     [IO.File]::WriteAllText((Join-Path $stage 'VERSION'), ($Version + "`r`n"), (New-Object Text.UTF8Encoding $false))
+    $includesApp = $false
+    $appProject = Join-Path $RepoRoot 'desktop\BrowseKit.App\BrowseKit.App.csproj'
+    if (Test-Path -LiteralPath $appProject) {
+        $dotnetCmd = Get-Command dotnet.exe -ErrorAction SilentlyContinue
+        if (-not $dotnetCmd) { $dotnetCmd = Get-Command dotnet -ErrorAction SilentlyContinue }
+        if (-not $dotnetCmd) {
+            Write-Host '[package-release] WARN: dotnet 不可用，跳过桌面壳发布。既有脚本打包继续。'
+        } else {
+            $appOut = Join-Path $stage 'app'
+            New-Item -ItemType Directory -Force -Path $appOut | Out-Null
+            & $dotnetCmd.Source publish $appProject -c Release -r win-x64 --no-self-contained '-p:DebugType=None' '-p:DebugSymbols=false' -o $appOut
+            if ($LASTEXITCODE -ne 0) { throw 'dotnet publish BrowseKit.App failed' }
+            Get-ChildItem -LiteralPath $appOut -Recurse -Force -Filter *.xml -File | Remove-Item -Force
+            if (-not (Test-Path -LiteralPath (Join-Path $appOut 'BrowseKit.App.exe'))) { throw 'published app is missing BrowseKit.App.exe' }
+            $includesApp = $true
+            Write-Host '[package-release] desktop app published to app\'
+        }
+    }
     $builtAt = [DateTime]::UtcNow.ToString('o')
     $manifest = [ordered]@{
         product = '018-BrowseKit'
@@ -131,6 +149,7 @@ try {
         builtAt = $builtAt
         prodData = (Join-Path $ProdRoot 'data')
         excludes = @('chrome-profile', 'workspace', '.run', '.env')
+        includesApp = $includesApp
     }
     [IO.File]::WriteAllText(
         (Join-Path $stage 'RELEASE-MANIFEST.json'),
