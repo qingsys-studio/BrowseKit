@@ -1,7 +1,8 @@
 ﻿# Publish this Release directory into the existing Prod root.
 # Double-click entry: scripts\03_发布Prod.bat inside the release package.
-# Adds a new version directory and switches current.txt.
+# Adds a new version directory, writes current.txt, and points the current junction at that version.
 # Does not delete or replace data\chrome-profile, data\workspace, data\.env, or Docker volumes.
+# Does not create or delete 启动BrowseKit.bat / 停止BrowseKit.bat.
 
 param(
     [string]$ReleaseRoot = '',
@@ -28,6 +29,32 @@ function Copy-Tree([string]$Source, [string]$Destination) {
     if (-not (Test-Path -LiteralPath $Destination)) { New-Item -ItemType Directory -Path $Destination -Force | Out-Null }
     & robocopy $Source $Destination /E /NFL /NDL /NJH /NJS /NC /NS /NP | Out-Null
     if ($LASTEXITCODE -ge 8) { throw "复制失败：$Source" }
+}
+
+function Set-BrowseKitCurrentJunction {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$ProdRoot,
+        [Parameter(Mandatory = $true)]
+        [string]$TargetVersionDir
+    )
+
+    $junctionPath = Join-Path $ProdRoot 'current'
+    if (Test-Path -LiteralPath $junctionPath) {
+        $attrs = (Get-Item -LiteralPath $junctionPath -Force).Attributes
+        $isReparse = ($attrs -band [System.IO.FileAttributes]::ReparsePoint) -eq [System.IO.FileAttributes]::ReparsePoint
+        if (-not $isReparse) {
+            throw "Prod 根目录的 current 已存在，且不是目录联接点。已中止，没有覆盖或删除：$junctionPath"
+        }
+        [System.IO.Directory]::Delete($junctionPath, $false)
+    }
+
+    # Windows PowerShell 5.1 的 New-Item 没有 -Target，联接点目标通过 -Value 指定。
+    New-Item -ItemType Junction -Path $junctionPath -Value $TargetVersionDir | Out-Null
+    $resolvedStart = Join-Path $junctionPath 'scripts\Start-BrowseKit.ps1'
+    if (-not (Test-Path -LiteralPath $resolvedStart)) {
+        throw "current 联接点无法解析启动脚本：$resolvedStart"
+    }
 }
 
 if ([string]::IsNullOrWhiteSpace($ReleaseRoot)) {
@@ -161,9 +188,24 @@ if (-not [string]::IsNullOrWhiteSpace($previous)) {
     }
 }
 
+try {
+    Set-BrowseKitCurrentJunction -ProdRoot $ProdRoot -TargetVersionDir $target
+} catch {
+    if (-not [string]::IsNullOrWhiteSpace($previous)) {
+        $previousDir = Join-Path $ProdRoot $previous
+        $oldStart = Join-Path $previousDir 'scripts\Start-BrowseKit.ps1'
+        if ((Test-Path -LiteralPath $previousDir) -and (Test-Path -LiteralPath $oldStart)) {
+            try { Set-BrowseKitCurrentJunction -ProdRoot $ProdRoot -TargetVersionDir $previousDir } catch { }
+            & powershell -NoProfile -ExecutionPolicy Bypass -File $oldStart
+        }
+    }
+    Fail ("current 联接点切换失败。current.txt 未改。" + $_.Exception.Message)
+}
+
 $utf8 = New-Object Text.UTF8Encoding $false
 [IO.File]::WriteAllText($currentFile, ($version + "`r`n"), $utf8)
 Say "current.txt 已切换到 $version"
+Say "current 联接点已指向 $version"
 
 $start = Join-Path $target 'scripts\Start-BrowseKit.ps1'
 Say '正在按新版本启动。登录配置和工作区仍使用 Prod\data。'
@@ -171,19 +213,29 @@ Say '正在按新版本启动。登录配置和工作区仍使用 Prod\data。'
 if ($LASTEXITCODE -ne 0) {
     if (-not [string]::IsNullOrWhiteSpace($previous)) {
         [IO.File]::WriteAllText($currentFile, ($previous + "`r`n"), $utf8)
-        $oldStart = Join-Path $ProdRoot "$previous\scripts\Start-BrowseKit.ps1"
+        $previousDir = Join-Path $ProdRoot $previous
+        if (Test-Path -LiteralPath $previousDir) {
+            Set-BrowseKitCurrentJunction -ProdRoot $ProdRoot -TargetVersionDir $previousDir
+        }
+        $oldStart = Join-Path $previousDir 'scripts\Start-BrowseKit.ps1'
         if (Test-Path -LiteralPath $oldStart) {
             & powershell -NoProfile -ExecutionPolicy Bypass -File $oldStart
         }
-        Fail "新版本启动失败。current.txt 已回到 $previous 。数据目录未替换。"
+        Fail "新版本启动失败。current.txt 与 current 联接点已回到 $previous 。数据目录未替换。"
     }
     Fail '新版本启动失败。数据目录未替换。'
 }
 
-$appExe = Join-Path $target 'app\BrowseKit.App.exe'
-if (Test-Path -LiteralPath $appExe) {
-    Say "发布完成。当前版本 $version 。桌面入口：$appExe 。data\chrome-profile 与 data\workspace 仍在原路径。"
-} else {
-    Say "发布完成。当前版本 $version 。data\chrome-profile 与 data\workspace 仍在原路径。"
+$entry = Join-Path $ProdRoot 'current\app\BrowseKit.App.exe'
+$stopEntry = Join-Path $ProdRoot 'current\scripts\Stop-BrowseKit.ps1'
+Say "发布完成。当前版本 $version 。data\chrome-profile 与 data\workspace 仍在原路径。"
+Say "主入口：$entry 。可将此路径固定到任务栏或创建桌面快捷方式，并可附加 --auto-start 参数。"
+Say "应急停止：$stopEntry"
+$legacy = @()
+foreach ($name in @('启动BrowseKit.bat', '停止BrowseKit.bat')) {
+    if (Test-Path -LiteralPath (Join-Path $ProdRoot $name)) { $legacy += $name }
+}
+if ($legacy.Count -gt 0) {
+    Say ('生产根目录仍残留历史文件 ' + ($legacy -join '、') + '，请人工删除。脚本不会自动删除。')
 }
 exit 0

@@ -2,7 +2,7 @@
 
 > **文档定位**：本文件是 `018-BrowseKit` 的单一事实源，记录组件构成、通信链路、沙箱边界与运维基线。  
 > **存放位置**：仓库根目录 `018_browsekit.md`。它位于容器沙箱 `/workspace` 之外。  
-> **最后更新**：2026-12-02  
+> **最后更新**：2026-12-04  
 > **当前版本**：v1.0.3
 
 简要入口、端口表和测试命令见仓库根目录 `README.md`。
@@ -164,6 +164,8 @@
 
 生产数据位于 `<PROD_ROOT>/data/`，其中包括 `chrome-profile`、`workspace`、`.env` 与 `.run`。开发目录中的同名运行时目录只服务本机开发与槽位，不打进 Release。可入库模板在根目录 `templates/`，打包后进入发布物的 `workspace-templates/`。
 
+`<PROD_ROOT>/current.txt` 只记录当前版本号。`<PROD_ROOT>/current` 是指向该版本目录的 NTFS 目录联接点，桌面稳定入口是 `<PROD_ROOT>\current\app\BrowseKit.App.exe`。发布时若发现同名普通目录或普通文件，会中止且不删除它。
+
 ---
 
 ## 6. 端口与环境隔离
@@ -225,7 +227,9 @@
 | :--- | :--- | :--- | :--- |
 | 1 | 仓库根 `01_提交GitHub.bat` | `scripts/dev/git-publish.ps1` | 检查敏感文件后提交并推送。不制作 Release，不发布生产。 |
 | 2 | 仓库根 `02_制作Release.bat` | `scripts/dev/make-release.ps1` | 只接受已推送且工作区干净的修订。查看已有 Release 与生产版本号，补丁加一，打包到新的版本目录。 |
-| 3 | 发布包内 `scripts/03_发布Prod.bat` | 由 `scripts/release/runtime/03_发布Prod.bat` 与 `publish-prod.ps1` 打入发布包 | 把该版本复制到 `<PROD_ROOT>` 下的新版本目录，停止旧版本，切换 `current.txt`，再启动。保留 `<PROD_ROOT>/data`，不删除数据卷。 |
+| 3 | 发布包内 `scripts/03_发布Prod.bat` | 由 `scripts/release/runtime/03_发布Prod.bat` 与 `publish-prod.ps1` 打入发布包 | 把该版本复制到 `<PROD_ROOT>` 下的新版本目录，停止旧版本，写入 `current.txt`，把 `current` 联接点指到新版本，再启动。保留 `<PROD_ROOT>/data`，不删除数据卷。 |
+
+生产日常入口不使用根目录批处理。把 `<PROD_ROOT>\current\app\BrowseKit.App.exe` 固定到任务栏或创建桌面快捷方式即可，参数可加 `--auto-start`。应急停止运行 `<PROD_ROOT>\current\scripts\Stop-BrowseKit.ps1`。若生产根目录还留着历史 `启动BrowseKit.bat` 或 `停止BrowseKit.bat`，由人工删除；发布脚本不会删除它们。
 
 `make-release.ps1`、`package-release.ps1`、`resolve-release-version.ps1` 与 `publish-prod.ps1` 解析根目录的顺序相同：非空参数，然后 `BROWSEKIT_RELEASE_ROOT` 或 `BROWSEKIT_PROD_ROOT`，最后才是内置默认位置。默认位置在文档中写成 `<RELEASE_ROOT>` 与 `<PROD_ROOT>`。
 
