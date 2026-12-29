@@ -12,7 +12,7 @@ Windows 11 宿主机脚本加上 Docker 编排的 AI 浏览器与文档处理设
 | 本机一键 | `scripts/Start-BrowseKitAll.ps1` | 按顺序拉起专用 Chrome、Playwright MCP，以及基础编排里的 Open WebUI 与工具容器。对应停止脚本是 `scripts/Stop-BrowseKitAll.ps1`。 |
 | 生产桌面 | `<PROD_ROOT>\current\app\BrowseKit.App.exe` | 稳定入口。`current` 是指向当前版本目录的 NTFS 联接点，可固定到任务栏或做成桌面快捷方式，并可附加 `--auto-start`。应急停止是 `<PROD_ROOT>\current\scripts\Stop-BrowseKit.ps1`。 |
 | 多槽位 | `scripts/slot.bat` | `start <N>`、`stop <N>`、`status`。N 为 2–9。槽位 1 由生产入口管理，此命令不改生产 Chrome。 |
-| 发布 | `01_提交GitHub.bat` → `02_制作Release.bat` → 发布包内 `scripts/03_发布Prod.bat` | 先提交并推送，再从干净修订打 Release，最后把该版本发布到 `<PROD_ROOT>`。发布保留 `current.txt`，并把 `current` 联接点改到新版本目录。 |
+| 发布 | `01_提交GitHub.bat` → `02_打包安装包.bat` → `dist\BrowseKit-Setup-vX.Y.Z.exe` | 先提交并推送，再读取上个版本号并允许手动输入，打包出可双击安装的 exe。安装后用桌面快捷方式启动。安装保留 `<PROD_ROOT>/data`，并把 `current` 联接点改到新版本目录。 |
 
 发布脚本解析目录时，非空参数优先，其次是环境变量，最后才是内置默认位置。文档与示例只使用 `<RELEASE_ROOT>`、`<PROD_ROOT>` 这两个占位符。
 

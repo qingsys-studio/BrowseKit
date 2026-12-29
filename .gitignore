@@ -32,3 +32,6 @@ mcp-host/.playwright-mcp/
 # .NET 桌面壳构建产物
 desktop/**/bin/
 desktop/**/obj/
+
+# 安装包输出
+dist/

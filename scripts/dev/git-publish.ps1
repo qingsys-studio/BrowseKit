@@ -158,7 +158,15 @@ function Get-GitHubVisibility([string]$Owner, [string]$Repo) {
 }
 
 Say '从当前开发目录检查、提交并推送。'
-Say '不会强推，不会自动 pull 或 rebase。不会制作 Release，也不会发布 Prod。'
+Say '不会强推，不会自动 pull 或 rebase。不会打包安装程序，也不会发布 Prod。'
+. (Join-Path $PSScriptRoot '..\release\resolve-release-version.ps1')
+try {
+    $versionInfo = Resolve-NextReleaseVersion -RepoRoot (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
+    Say ("已有最新版本：" + $versionInfo.LatestVersion)
+    Say ("建议下一版本：" + $versionInfo.NextVersion)
+} catch {
+    Say ("版本号读取失败：" + $_.Exception.Message)
+}
 
 if ([string]::IsNullOrWhiteSpace($RepoRoot)) {
     $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
@@ -357,5 +365,5 @@ if ($push.Code -ne 0) {
 }
 Say "推送完成。本地修订：$head"
 Say "远程分支：origin/$branch"
-Say '下一步：双击 02_制作Release.bat。这一步没有发布 Prod。'
+Say '下一步：双击 02_打包安装包.bat。这一步没有安装，也没有发布 Prod。'
 exit 0

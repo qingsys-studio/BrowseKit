@@ -129,7 +129,8 @@
 ├─ README.md
 ├─ 018_browsekit.md
 ├─ 01_提交GitHub.bat
-├─ 02_制作Release.bat
+├─ 02_打包安装包.bat
+├─ dist/                      # 安装包输出，不入库
 ├─ templates/                 # GOAL.md、PROGRESS.md、REPORT.md；可入库
 ├─ mcp-host/                  # @playwright/mcp 0.0.86 与 npm test
 ├─ scripts/
@@ -142,8 +143,8 @@
 │  ├─ Slot-BrowseKit.ps1
 │  ├─ slot.bat
 │  ├─ BrowseKit.Common.ps1
-│  ├─ dev/                    # git-publish.ps1、make-release.ps1
-│  ├─ release/                # 版本解析与打包；runtime/ 含 03_发布Prod.bat
+│  ├─ dev/                    # git-publish.ps1、make-setup.ps1
+│  ├─ release/                # 版本解析与打包；runtime/ 含历史发布脚本
 │  └─ prod/                   # 生产启停、托盘与桌面辅助
 └─ docker/
    ├─ .env.example
@@ -225,11 +226,11 @@
 
 | 顺序 | 入口 | 调用 | 作用 |
 | :--- | :--- | :--- | :--- |
-| 1 | 仓库根 `01_提交GitHub.bat` | `scripts/dev/git-publish.ps1` | 检查敏感文件后提交并推送。不制作 Release，不发布生产。 |
-| 2 | 仓库根 `02_制作Release.bat` | `scripts/dev/make-release.ps1` | 只接受已推送且工作区干净的修订。查看已有 Release 与生产版本号，补丁加一，打包到新的版本目录。 |
-| 3 | 发布包内 `scripts/03_发布Prod.bat` | 由 `scripts/release/runtime/03_发布Prod.bat` 与 `publish-prod.ps1` 打入发布包 | 把该版本复制到 `<PROD_ROOT>` 下的新版本目录，停止旧版本，写入 `current.txt`，把 `current` 联接点指到新版本，再启动。保留 `<PROD_ROOT>/data`，不删除数据卷。 |
+| 1 | 仓库根 `01_提交GitHub.bat` | `scripts/dev/git-publish.ps1` | 检查敏感文件后提交并推送。显示已有最新版本和建议下一版本。不打包安装程序，不发布生产。 |
+| 2 | 仓库根 `02_打包安装包.bat` | `scripts/dev/make-setup.ps1` | 只接受已推送且工作区干净的修订。读取已有 Release 与生产版本号，补丁加一，允许手动输入版本号，生成 `dist\BrowseKit-Setup-vX.Y.Z.exe`。 |
+| 3 | `dist\BrowseKit-Setup-vX.Y.Z.exe` | `desktop/BrowseKit.Setup` | 双击安装到 `<PROD_ROOT>`：检查 Docker、Node.js、Chrome 与 .NET 10 桌面运行时，写入新版本目录，保留 `data`，切换 `current` 联接点，并创建桌面与开始菜单快捷方式。 |
 
-生产日常入口不使用根目录批处理。把 `<PROD_ROOT>\current\app\BrowseKit.App.exe` 固定到任务栏或创建桌面快捷方式即可，参数可加 `--auto-start`。应急停止运行 `<PROD_ROOT>\current\scripts\Stop-BrowseKit.ps1`。若生产根目录还留着历史 `启动BrowseKit.bat` 或 `停止BrowseKit.bat`，由人工删除；发布脚本不会删除它们。
+生产日常入口是安装后的桌面快捷方式 `BrowseKit`，或 `<PROD_ROOT>\current\app\BrowseKit.App.exe`，参数可加 `--auto-start`。应急停止运行 `<PROD_ROOT>\current\scripts\Stop-BrowseKit.ps1`。若生产根目录还留着历史 `启动BrowseKit.bat` 或 `停止BrowseKit.bat`，由人工删除；安装程序不会删除它们。
 
 `make-release.ps1`、`package-release.ps1`、`resolve-release-version.ps1` 与 `publish-prod.ps1` 解析根目录的顺序相同：非空参数，然后 `BROWSEKIT_RELEASE_ROOT` 或 `BROWSEKIT_PROD_ROOT`，最后才是内置默认位置。默认位置在文档中写成 `<RELEASE_ROOT>` 与 `<PROD_ROOT>`。
 

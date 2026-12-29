@@ -10,10 +10,10 @@ if not exist "%PS%" (
     set "CODE=9009"
     goto Finish
 )
-"%PS%" -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\dev\make-release.ps1"
+"%PS%" -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\dev\make-setup.ps1"
 set "CODE=%ERRORLEVEL%"
 :Finish
-if not "%CODE%"=="0" echo [Release] incomplete, exit code %CODE%
+if not "%CODE%"=="0" echo [Setup] incomplete, exit code %CODE%
 echo Press any key to close...
 pause >nul
 exit /b %CODE%
