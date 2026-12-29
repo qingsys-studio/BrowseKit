@@ -3,13 +3,15 @@
   "version": "1.0.0",
   "description": "",
   "scripts": {
-    "test": "node -e \"process.exit(require('fs').existsSync('node_modules/@playwright/mcp/cli.js')?0:1)\" && node ./node_modules/@playwright/mcp/cli.js --help"
+    "test": "node -e \"process.exit(require('fs').existsSync('node_modules/@playwright/mcp/cli.js')?0:1)\" && node ./node_modules/@playwright/mcp/cli.js --help",
+    "start:router": "node src/cdp-router.mjs"
   },
   "keywords": [],
   "author": "",
   "license": "ISC",
   "type": "commonjs",
   "dependencies": {
+    "@modelcontextprotocol/sdk": "1.25.2",
     "@playwright/mcp": "^0.0.86"
   }
 }
