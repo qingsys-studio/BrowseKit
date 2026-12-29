@@ -110,8 +110,31 @@ Write-Host '[1/3] 启动开发 Chrome ...' -ForegroundColor Cyan
 & (Join-Path $PSScriptRoot 'Start-AIChrome.ps1') -DebugPort $Ports.Cdp -ProfileDir $ProfileDir -InboxDir (Join-Path $WorkspaceDir 'inbox')
 if (-not (Test-BrowseKitTcpPort -Port $Ports.Cdp)) { throw '开发 CDP 未就绪' }
 
-Write-Host '[2/3] 启动开发 MCP ...' -ForegroundColor Cyan
-& (Join-Path $PSScriptRoot 'Start-PlaywrightMcp.ps1') -CdpPort $Ports.Cdp -McpPort $Ports.Mcp -RunDir $RunDir
+Write-Host '[2/3] 启动开发 CDP Router ...' -ForegroundColor Cyan
+$McpHostDir = Join-Path $Root 'mcp-host'
+$RouterPath = Join-Path $McpHostDir 'src\cdp-router.mjs'
+$PlaywrightCli = Join-Path $McpHostDir 'node_modules\@playwright\mcp\cli.js'
+$PidFile = Join-Path $RunDir 'playwright-mcp.pid'
+$LogFile = Join-Path $RunDir 'playwright-mcp.log'
+$ErrFile = Join-Path $RunDir 'playwright-mcp.err.log'
+if (-not (Test-Path -LiteralPath $PlaywrightCli)) { throw '未找到开发环境 @playwright/mcp CLI' }
+if (-not (Test-Path -LiteralPath $RouterPath)) { throw '未找到 mcp-host\src\cdp-router.mjs' }
+if (Test-BrowseKitTcpPort -Port $Ports.Mcp) {
+    Write-Host ('    端口 ' + $Ports.Mcp + ' 已开放，跳过启动') -ForegroundColor Yellow
+} else {
+    $nodeExe = (Get-Command node.exe -ErrorAction Stop).Source
+    $env:BROWSEKIT_MCP_PORT = [string]$Ports.Mcp
+    $env:BROWSEKIT_CDP_PORT = [string]$Ports.Cdp
+    foreach ($f in @($LogFile, $ErrFile)) { if (Test-Path -LiteralPath $f) { Remove-Item -LiteralPath $f -Force } }
+    # 命令行保留 playwright-mcp 标记，供 Stop-BrowseKitHost.ps1 按既有规则识别 node MCP 进程。
+    $proc = Start-Process -FilePath $nodeExe `
+        -ArgumentList @(('"' + $RouterPath + '"'), '--port', [string]$Ports.Mcp, '--playwright-mcp') `
+        -WorkingDirectory $McpHostDir `
+        -WindowStyle Hidden -RedirectStandardOutput $LogFile -RedirectStandardError $ErrFile -PassThru
+    [System.IO.File]::WriteAllText($PidFile, [string]$proc.Id, (New-Object System.Text.UTF8Encoding($false)))
+    $deadline = (Get-Date).AddSeconds(25)
+    while ((Get-Date) -lt $deadline -and -not (Test-BrowseKitTcpPort -Port $Ports.Mcp)) { Start-Sleep -Milliseconds 500 }
+}
 if (-not (Test-BrowseKitTcpPort -Port $Ports.Mcp)) { throw '开发 MCP 未就绪' }
 
 Write-Host '[3/3] 启动开发容器 ...' -ForegroundColor Cyan

@@ -91,6 +91,12 @@ function Resolve-McpCli {
     return $null
 }
 
+function Resolve-CdpRouter {
+    $local = Join-Path $VersionDir 'mcp-host\src\cdp-router.mjs'
+    if (Test-Path -LiteralPath $local) { return $local }
+    return $null
+}
+
 Write-Host '==============================================' -ForegroundColor Green
 Write-Host (' BrowseKit 生产启动  ' + (Split-Path -Leaf $VersionDir)) -ForegroundColor Green
 Write-Host '==============================================' -ForegroundColor Green
@@ -208,7 +214,7 @@ if (-not $SkipChrome) {
 }
 
 # ---------------------------------------------------------------- 2) MCP
-Write-Host '[2/3] 启动 Playwright MCP ...' -ForegroundColor Cyan
+Write-Host '[2/3] 启动 CDP Router ...' -ForegroundColor Cyan
 if (Test-TcpPort -Port $McpPort) {
     Write-Host ('    端口 ' + $McpPort + ' 已开放，跳过启动') -ForegroundColor Yellow
 } else {
@@ -217,13 +223,19 @@ if (Test-TcpPort -Port $McpPort) {
         Write-Error '未找到 @playwright/mcp CLI：请设置环境变量 BROWSEKIT_MCP_CLI，或确认版本目录内 mcp-host 存在'
         exit 1
     }
+    $router = Resolve-CdpRouter
+    if (-not $router) {
+        Write-Error '未找到 mcp-host\src\cdp-router.mjs：请确认版本目录内 mcp-host\src 存在'
+        exit 1
+    }
     $nodeExe = (Get-Command node.exe -ErrorAction Stop).Source
-    $hosts = 'host.docker.internal,host.docker.internal:' + $McpPort + ',127.0.0.1,127.0.0.1:' + $McpPort + ',localhost,localhost:' + $McpPort
-    $McpOutputMaxSize = Get-BrowseKitMcpOutputMaxSize
+    $env:BROWSEKIT_MCP_PORT = [string]$McpPort
+    $env:BROWSEKIT_CDP_PORT = [string]$CdpPort
     foreach ($f in @($LogFile, $ErrFile)) { if (Test-Path -LiteralPath $f) { Remove-Item -LiteralPath $f -Force } }
+    # 命令行保留 playwright-mcp 标记，供 Stop-BrowseKit.ps1 按既有规则识别 node MCP 进程。
     $proc = Start-Process -FilePath $nodeExe `
-        -ArgumentList @(('"' + $cli + '"'), '--cdp-endpoint', ('http://127.0.0.1:' + $CdpPort), '--port', [string]$McpPort, '--host', '127.0.0.1', '--allowed-hosts', $hosts, '--output-max-size', $McpOutputMaxSize) `
-        -WorkingDirectory (Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $cli))) `
+        -ArgumentList @(('"' + $router + '"'), '--port', [string]$McpPort, '--playwright-mcp') `
+        -WorkingDirectory (Join-Path $VersionDir 'mcp-host') `
         -WindowStyle Hidden -RedirectStandardOutput $LogFile -RedirectStandardError $ErrFile -PassThru
     [System.IO.File]::WriteAllText($PidFile, [string]$proc.Id, (New-Object System.Text.UTF8Encoding($false)))
 

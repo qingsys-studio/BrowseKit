@@ -64,7 +64,11 @@ $required = @(
     'scripts\release\runtime\publish-prod.ps1',
     'scripts\release\runtime\confirm-yn.ps1',
     'mcp-host\package.json',
-    'mcp-host\package-lock.json'
+    'mcp-host\package-lock.json',
+    'mcp-host\src\browser-scanner.mjs',
+    'mcp-host\src\cdp-router.mjs',
+    'mcp-host\node_modules\@modelcontextprotocol\sdk\package.json',
+    'mcp-host\node_modules\@playwright\mcp\cli.js'
 )
 foreach ($rel in $required) {
     if (-not (Test-Path -LiteralPath (Join-Path $RepoRoot $rel))) { Fail "Missing required file: $rel" }
@@ -116,10 +120,18 @@ try {
     }
     Copy-Item (Join-Path $RepoRoot 'mcp-host\package.json') (Join-Path $stage 'mcp-host\package.json')
     Copy-Item (Join-Path $RepoRoot 'mcp-host\package-lock.json') (Join-Path $stage 'mcp-host\package-lock.json')
+    $mcpSrc = Join-Path $RepoRoot 'mcp-host\src'
+    if (-not (Test-Path -LiteralPath $mcpSrc)) { throw 'mcp-host src is missing' }
+    New-Item -ItemType Directory -Force -Path (Join-Path $stage 'mcp-host\src') | Out-Null
+    Copy-Item (Join-Path $mcpSrc 'browser-scanner.mjs') (Join-Path $stage 'mcp-host\src\browser-scanner.mjs')
+    Copy-Item (Join-Path $mcpSrc 'cdp-router.mjs') (Join-Path $stage 'mcp-host\src\cdp-router.mjs')
     $modules = Join-Path $RepoRoot 'mcp-host\node_modules'
     if (-not (Test-Path -LiteralPath $modules)) { throw 'mcp-host node_modules is missing' }
     & robocopy $modules (Join-Path $stage 'mcp-host\node_modules') /E /NFL /NDL /NJH /NJS /NC /NS /NP /XD .playwright-mcp | Out-Null
     if ($LASTEXITCODE -ge 8) { throw 'robocopy node_modules failed' }
+    if (-not (Test-Path -LiteralPath (Join-Path $stage 'mcp-host\src\browser-scanner.mjs'))) { throw 'staged browser-scanner.mjs is missing' }
+    if (-not (Test-Path -LiteralPath (Join-Path $stage 'mcp-host\src\cdp-router.mjs'))) { throw 'staged cdp-router.mjs is missing' }
+    if (-not (Test-Path -LiteralPath (Join-Path $stage 'mcp-host\node_modules\@modelcontextprotocol\sdk\package.json'))) { throw 'staged @modelcontextprotocol/sdk is missing' }
 
     [IO.File]::WriteAllText((Join-Path $stage 'VERSION'), ($Version + "`r`n"), (New-Object Text.UTF8Encoding $false))
     $includesApp = $false
